@@ -1,3 +1,4 @@
+import { AppShell } from "@/components/layout/AppShell";
 import { VerificationPage } from "@/components/verification/VerificationPage";
 
 interface NoticeVerificationTokenPageProps {
@@ -9,5 +10,9 @@ export default async function NoticeVerificationTokenPage({
 }: NoticeVerificationTokenPageProps) {
   const { token } = await params;
 
-  return <VerificationPage token={token} />;
+  return (
+    <AppShell>
+      <VerificationPage token={token} />
+    </AppShell>
+  );
 }

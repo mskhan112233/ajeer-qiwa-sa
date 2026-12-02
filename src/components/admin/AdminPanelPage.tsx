@@ -1,0 +1,364 @@
+"use client";
+
+import Link from "next/link";
+import { AdminFieldInput } from "@/components/admin/AdminFieldInput";
+import { AdminGeneratedLinkCard } from "@/components/admin/AdminGeneratedLinkCard";
+import { AdminLivePreview } from "@/components/admin/AdminLivePreview";
+import { AdminRecentLinks } from "@/components/admin/AdminRecentLinks";
+import { AdminStatusSelector } from "@/components/admin/AdminStatusSelector";
+import { ADMIN_COPY, ADMIN_GENDER_SUGGESTIONS } from "@/data/adminData";
+import { useAdminNoticeBuilder } from "@/hooks/useAdminNoticeBuilder";
+
+interface AdminPanelPageProps {
+  initialToken?: string;
+}
+
+/**
+ * Interactive Admin Panel mounted at /next routes for customizing verification page
+ * fields, generating shareable notice links, copying URLs, and previewing live changes.
+ */
+export function AdminPanelPage({ initialToken }: AdminPanelPageProps) {
+  const {
+    formData,
+    relativePath,
+    fullShareUrl,
+    previewContent,
+    showAdvanced,
+    setShowAdvanced,
+    copiedId,
+    generatedNotice,
+    recentLinks,
+    updateField,
+    switchStatus,
+    resetDefaults,
+    saveCurrentToHistory,
+    copyShareUrl,
+    loadHistoryToken,
+    removeHistoryItem,
+    clearHistory,
+  } = useAdminNoticeBuilder(initialToken);
+
+  return (
+    <div className="adminPage" dir="rtl">
+      <header className="adminHeader">
+        <div className="adminHeader__inner">
+          <div className="adminHeader__brand">
+            <img
+              src="/images/ajeer-logo.png"
+              alt="أجير"
+              className="adminHeader__logo"
+            />
+            <span className="adminHeader__divider" aria-hidden="true" />
+            <h1 className="adminHeader__title">{ADMIN_COPY.headerTitle}</h1>
+            <span className="adminHeader__badge">لوحة الإدارة</span>
+          </div>
+
+          <div className="adminHeader__actions">
+            <button
+              type="button"
+              className="adminBtn adminBtn--outline"
+              onClick={resetDefaults}
+            >
+              {ADMIN_COPY.resetDefaultLabel}
+            </button>
+            <Link href="/" className="adminBtn adminBtn--navy">
+              {ADMIN_COPY.viewMainPageLabel}
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <main className="adminContainer">
+        <section className="adminIntroBanner">
+          <div>
+            <h2 className="adminIntroBanner__title">
+              إنشاء وتخصيص رابط التحقق من تصريح أجير
+            </h2>
+            <p className="adminIntroBanner__subtitle">
+              {ADMIN_COPY.headerSubtitle}
+            </p>
+          </div>
+        </section>
+
+        <div className="adminGrid">
+          <form
+            className="adminFormColumn"
+            onSubmit={(event) => {
+              event.preventDefault();
+              saveCurrentToHistory();
+            }}
+          >
+            {/* Card 1: Status & Message */}
+            <section className="adminCard">
+              <div className="adminCard__header">
+                <div className="adminCard__titleWrap">
+                  <span className="adminCard__step">1</span>
+                  <h2 className="adminCard__title">حالة التصريح ورسالة التحقق</h2>
+                </div>
+              </div>
+
+              <AdminStatusSelector
+                value={formData.state}
+                onSelect={switchStatus}
+              />
+
+              <div className="adminFieldsGrid">
+                <AdminFieldInput
+                  id="admin-result-text"
+                  label="نص حالة التصريح"
+                  value={formData.resultText}
+                  onChange={(val) => updateField("resultText", val)}
+                />
+                <AdminFieldInput
+                  id="admin-copy-primary"
+                  label="رسالة التحقق الرئيسية"
+                  value={formData.copyLinePrimary}
+                  onChange={(val) => updateField("copyLinePrimary", val)}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="adminAdvancedToggle"
+                aria-expanded={showAdvanced}
+                onClick={() => setShowAdvanced((prev) => !prev)}
+              >
+                {showAdvanced ? "▾" : "▸"} {ADMIN_COPY.advancedToggleLabel}
+              </button>
+
+              {showAdvanced ? (
+                <div className="adminAdvancedBox">
+                  <div className="adminFieldsGrid">
+                    <AdminFieldInput
+                      id="admin-doc-title"
+                      label="عنوان الوثيقة الرئيسي"
+                      value={formData.documentTitle}
+                      onChange={(val) => updateField("documentTitle", val)}
+                    />
+                    <AdminFieldInput
+                      id="admin-result-subtext"
+                      label="النص الفرعي للحالة (اختياري)"
+                      value={formData.resultSubtext}
+                      dir="ltr"
+                      onChange={(val) => updateField("resultSubtext", val)}
+                    />
+                    <AdminFieldInput
+                      id="admin-copy-secondary"
+                      label="سطر الرسالة الثاني (اختياري)"
+                      value={formData.copyLineSecondary}
+                      dir="ltr"
+                      fullWidth
+                      onChange={(val) => updateField("copyLineSecondary", val)}
+                    />
+                    <AdminFieldInput
+                      id="admin-permit-sec-title"
+                      label="عنوان جدول بيانات التصريح"
+                      value={formData.permitSectionTitle}
+                      onChange={(val) =>
+                        updateField("permitSectionTitle", val)
+                      }
+                    />
+                    <AdminFieldInput
+                      id="admin-worker-sec-title"
+                      label="عنوان جدول بيانات العامل"
+                      value={formData.workerSectionTitle}
+                      onChange={(val) =>
+                        updateField("workerSectionTitle", val)
+                      }
+                    />
+                    <AdminFieldInput
+                      id="admin-facility-sec-title"
+                      label="عنوان جدول بيانات المنشأة"
+                      value={formData.facilitySectionTitle}
+                      fullWidth
+                      onChange={(val) =>
+                        updateField("facilitySectionTitle", val)
+                      }
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </section>
+
+            {/* Card 2: Permit Data */}
+            <section className="adminCard">
+              <div className="adminCard__header">
+                <div className="adminCard__titleWrap">
+                  <span className="adminCard__step">2</span>
+                  <h2 className="adminCard__title">بيانات التصريح</h2>
+                </div>
+              </div>
+
+              <div className="adminFieldsGrid">
+                <AdminFieldInput
+                  id="admin-permit-number"
+                  label="رقم التصريح"
+                  value={formData.permitNumber}
+                  dir="ltr"
+                  placeholder="TQ6332223"
+                  onChange={(val) => updateField("permitNumber", val)}
+                />
+                <AdminFieldInput
+                  id="admin-permit-type"
+                  label="نوع التصريح"
+                  value={formData.permitType}
+                  placeholder="تصريح تعاقد أجير"
+                  onChange={(val) => updateField("permitType", val)}
+                />
+                <AdminFieldInput
+                  id="admin-start-date"
+                  label="تاريخ بداية التصريح"
+                  value={formData.startDate}
+                  dir="ltr"
+                  placeholder="YYYY-MM-DD"
+                  onChange={(val) => updateField("startDate", val)}
+                />
+                <AdminFieldInput
+                  id="admin-end-date"
+                  label="تاريخ نهاية التصريح"
+                  value={formData.endDate}
+                  dir="ltr"
+                  placeholder="YYYY-MM-DD"
+                  onChange={(val) => updateField("endDate", val)}
+                />
+              </div>
+            </section>
+
+            {/* Card 3: Employee Data */}
+            <section className="adminCard">
+              <div className="adminCard__header">
+                <div className="adminCard__titleWrap">
+                  <span className="adminCard__step">3</span>
+                  <h2 className="adminCard__title">بيانات العامل</h2>
+                </div>
+              </div>
+
+              <div className="adminFieldsGrid">
+                <AdminFieldInput
+                  id="admin-worker-name"
+                  label="اسم العامل"
+                  value={formData.workerName}
+                  dir="ltr"
+                  placeholder="MOHAMMAD MOBIN MUKHTAR"
+                  onChange={(val) => updateField("workerName", val)}
+                />
+                <AdminFieldInput
+                  id="admin-worker-id"
+                  label="رقم الهوية / الإقامة"
+                  value={formData.workerId}
+                  dir="ltr"
+                  placeholder="2298338431"
+                  onChange={(val) => updateField("workerId", val)}
+                />
+                <AdminFieldInput
+                  id="admin-nationality"
+                  label="الجنسية"
+                  value={formData.nationality}
+                  placeholder="هندي"
+                  onChange={(val) => updateField("nationality", val)}
+                />
+                <AdminFieldInput
+                  id="admin-profession"
+                  label="المهنة"
+                  value={formData.profession}
+                  placeholder="مبلط"
+                  onChange={(val) => updateField("profession", val)}
+                />
+                <AdminFieldInput
+                  id="admin-gender"
+                  label="الجنس"
+                  value={formData.gender}
+                  placeholder="ذكر"
+                  suggestions={ADMIN_GENDER_SUGGESTIONS}
+                  onChange={(val) => updateField("gender", val)}
+                />
+                <AdminFieldInput
+                  id="admin-birth-date"
+                  label="تاريخ الميلاد"
+                  value={formData.birthDate}
+                  dir="ltr"
+                  placeholder="-"
+                  onChange={(val) => updateField("birthDate", val)}
+                />
+              </div>
+            </section>
+
+            {/* Card 4: Facility Data */}
+            <section className="adminCard">
+              <div className="adminCard__header">
+                <div className="adminCard__titleWrap">
+                  <span className="adminCard__step">4</span>
+                  <h2 className="adminCard__title">بيانات المنشأة</h2>
+                </div>
+              </div>
+
+              <div className="adminFieldsGrid adminFieldsGrid--facility">
+                <AdminFieldInput
+                  id="admin-facility-number"
+                  label="رقم المنشأة"
+                  value={formData.facilityNumber}
+                  dir="ltr"
+                  placeholder="14-1962038"
+                  onChange={(val) => updateField("facilityNumber", val)}
+                />
+                <AdminFieldInput
+                  id="admin-facility-name"
+                  label="اسم المنشأة"
+                  value={formData.facilityName}
+                  placeholder="اسم المنشأة"
+                  onChange={(val) => updateField("facilityName", val)}
+                />
+              </div>
+            </section>
+
+            {/* Form Actions */}
+            <section className="adminCard">
+              <div className="adminFormActions">
+                <button type="submit" className="adminBtn adminBtn--primary">
+                  {ADMIN_COPY.generateLinkLabel}
+                </button>
+
+                <button
+                  type="button"
+                  className="adminBtn adminBtn--outline"
+                  onClick={resetDefaults}
+                >
+                  {ADMIN_COPY.resetDefaultLabel}
+                </button>
+              </div>
+
+              {generatedNotice ? (
+                <div className="adminSavedBanner" role="status">
+                  تم إنشاء الرابط وحفظه في السجل بنجاح! يمكنك الآن نسخه أو فتحه
+                  مباشرة.
+                </div>
+              ) : null}
+            </section>
+          </form>
+
+          <aside className="adminSidebarColumn">
+            <AdminGeneratedLinkCard
+              fullShareUrl={fullShareUrl}
+              relativePath={relativePath}
+              isCopied={copiedId === "main"}
+              onCopy={() => void copyShareUrl(undefined, "main")}
+            />
+
+            <AdminLivePreview content={previewContent} />
+
+            <AdminRecentLinks
+              items={recentLinks}
+              copiedId={copiedId}
+              onCopyItem={(itemToken, itemId) =>
+                void copyShareUrl(itemToken, itemId)
+              }
+              onLoadItem={loadHistoryToken}
+              onRemoveItem={removeHistoryItem}
+              onClearAll={clearHistory}
+            />
+          </aside>
+        </div>
+      </main>
+    </div>
+  );
+}
