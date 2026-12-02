@@ -1,0 +1,446 @@
+@font-face {
+  font-family: "FrutigerArabic";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/fonts/frutiger-arabic/FrutigerLTArabic-45Light.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "FrutigerArabic";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/frutiger-arabic/FrutigerLTArabic-55Roman.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "FrutigerArabic";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/frutiger-arabic/FrutigerLTArabic-65Bold.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "icomoon";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src:
+    url("/fonts/icons/icomoon.woff") format("woff"),
+    url("/fonts/icons/icomoon.ttf") format("truetype");
+}
+
+/* Ajeer reset layered over Bootstrap 5.2.3 */
+.h1,
+.h2,
+.h3,
+.h4,
+.h5,
+.h6,
+.mark,
+.small,
+a,
+abbr,
+acronym,
+address,
+applet,
+article,
+aside,
+audio,
+b,
+big,
+blockquote,
+body,
+button,
+canvas,
+caption,
+center,
+cite,
+code,
+dd,
+del,
+details,
+dfn,
+div,
+dl,
+dt,
+em,
+embed,
+fieldset,
+figcaption,
+figure,
+footer,
+form,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+header,
+hgroup,
+html,
+i,
+iframe,
+img,
+input,
+ins,
+kbd,
+label,
+legend,
+li,
+mark,
+menu,
+nav,
+object,
+ol,
+output,
+p,
+pre,
+q,
+ruby,
+s,
+samp,
+section,
+select,
+small,
+span,
+strike,
+strong,
+sub,
+summary,
+sup,
+svg,
+table,
+tbody,
+td,
+textarea,
+tfoot,
+th,
+thead,
+time,
+tr,
+tt,
+u,
+ul,
+var,
+video {
+  border: 0;
+  font-family: inherit;
+  font-size: 100%;
+  margin: 0;
+  outline: none;
+  padding: 0;
+  vertical-align: baseline;
+}
+
+article,
+aside,
+details,
+figcaption,
+figure,
+footer,
+header,
+hgroup,
+main,
+menu,
+nav,
+section,
+summary {
+  display: block;
+}
+
+ol,
+ul {
+  list-style-type: none;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+a img {
+  border: 0;
+}
+
+html {
+  font-size: 65.5%;
+  direction: rtl;
+}
+
+body {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overflow-x: hidden;
+  background: rgb(239, 239, 240);
+  color: rgb(0, 0, 0);
+  font-family: FrutigerArabic, sans-serif;
+  font-size: 1.6rem;
+  font-weight: 400;
+  line-height: 2rem;
+  margin: 0;
+}
+
+html[dir="rtl"] body {
+  text-align: right;
+}
+
+@media (max-width: 575.98px) {
+  body {
+    font-size: 1.4rem;
+    line-height: 1.8rem;
+  }
+}
+
+a,
+button {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: 0.4s;
+}
+
+a:hover,
+button:hover {
+  color: rgb(0, 0, 0);
+}
+
+a:active,
+a:focus,
+button:active,
+button:focus {
+  outline: 0;
+}
+
+.icon-send::before,
+.icon-speech-bubble::before {
+  speak: none;
+  -webkit-font-smoothing: antialiased;
+  font-style: normal;
+  font-variant: normal;
+  font-weight: 400;
+  text-transform: none;
+  font-family: icomoon !important;
+}
+
+.icon-send::before {
+  content: "\e90c" !important;
+}
+
+.icon-phone::before {
+  speak: none;
+  -webkit-font-smoothing: antialiased;
+  font-style: normal;
+  font-variant: normal;
+  font-weight: 400;
+  text-transform: none;
+  font-family: icomoon !important;
+  content: "\e90b" !important;
+}
+
+/* Header */
+.mainHeader {
+  background: rgb(255, 255, 255);
+  float: left;
+  position: relative;
+  width: 100%;
+  z-index: 10;
+}
+
+.mainHeader__top {
+  border-bottom: 1px solid rgb(239, 239, 240);
+  float: left;
+  height: 70px;
+  padding: 18px 15px;
+  width: 100%;
+}
+
+@media (max-width: 575.98px) {
+  .mainHeader__top {
+    height: 54px;
+    padding: 10px 0;
+  }
+}
+
+.mainHeader__logoContainer {
+  float: left;
+}
+
+html[dir="rtl"] .mainHeader__logoContainer {
+  float: right;
+}
+
+.mainHeader__logoContainer img {
+  max-height: 32px;
+}
+
+.mainHeader__logoContainer--right {
+  float: right;
+}
+
+html[dir="rtl"] .mainHeader__logoContainer--right {
+  float: left;
+}
+
+/* App Body & Content */
+.appBody {
+  display: flex;
+  float: left;
+  overflow: hidden;
+  position: relative;
+  width: 100%;
+}
+
+.appBody .content {
+  float: left;
+  min-height: 0;
+  padding: 45px 90px 60px;
+  transition: 0.4s;
+  width: calc(100% - 150px);
+  z-index: 1;
+}
+
+@media (max-width: 1600px) {
+  .appBody .content {
+    padding: 45px 70px 60px;
+  }
+}
+
+@media (max-width: 1366px) {
+  .appBody .content {
+    padding: 45px 60px 60px;
+  }
+}
+
+@media (max-width: 991.98px) {
+  .appBody .content {
+    padding: 45px 15px;
+    width: 100%;
+  }
+}
+
+@media (max-width: 767.98px) {
+  .appBody .content {
+    padding: 30px 15px;
+  }
+}
+
+@media (max-width: 575.98px) {
+  .appBody .content {
+    padding: 15px 0;
+  }
+}
+
+/* Footer */
+.mainFooter {
+  background: rgb(255, 255, 255);
+  float: left;
+  position: relative;
+  width: 100%;
+  z-index: 3;
+  color: rgb(31, 37, 72) !important;
+}
+
+.mainFooter__top {
+  float: left;
+  padding: 30px 20px 20px;
+  width: 100%;
+}
+
+@media (max-width: 575.98px) {
+  .mainFooter__top {
+    padding: 35px 0;
+  }
+}
+
+.mainFooter__navWrapper {
+  color: #1f2548;
+}
+
+.mainFooter__navRow {
+  padding-bottom: 10px;
+}
+
+.mainFooter__topNavTitle {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 18px;
+  margin-bottom: 20px;
+}
+
+html[dir="rtl"] .mainFooter__topNavTitle {
+  text-align: right;
+}
+
+@media (max-width: 767.98px) {
+  .mainFooter__topNavTitle {
+    margin-bottom: 5px;
+  }
+}
+
+.mainFooter__topNavLink {
+  color: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 25px;
+}
+
+.mainFooter__topNavLink:hover {
+  color: rgb(2, 21, 80);
+  text-decoration: none;
+}
+
+@media (max-width: 767.98px) {
+  .mainFooter__topNavLink {
+    display: inline-block;
+    padding: 5px 0;
+  }
+}
+
+.mainFooter__topNavLogo {
+  float: left;
+  margin-left: 40px;
+}
+
+.mainFooter__topNavLogo:first-of-type {
+  margin-left: 0;
+}
+
+.mainFooter__topNavLogo img {
+  max-width: 150px;
+  width: 100%;
+}
+
+html[dir="rtl"] .mainFooter__topNavLogo {
+  float: right;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+.mainFooter__partnerDividerDesktop {
+  border-left: solid 1px #ebebeb;
+}
+
+.mainFooter__partnerColumnMobile {
+  border-left: solid 2px #ebebeb;
+  width: 50%;
+}
+
+.mainFooter__socialsLink {
+  color: rgb(31, 37, 72);
+}
+
+.mainFooter__socialsLink:hover {
+  color: rgb(2, 21, 80);
+  text-decoration: none;
+}
+
+.mainFooter__socialsLink i {
+  font-size: 1.8rem;
+}

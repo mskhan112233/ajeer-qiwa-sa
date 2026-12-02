@@ -1,0 +1,427 @@
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/ibm-plex-sans-arabic/ibm-plex-sans-arabic-arabic-400-normal.woff2")
+    format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1,
+    U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF,
+    U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC4,
+    U+10EFC-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24,
+    U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47,
+    U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59,
+    U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A,
+    U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89,
+    U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/ibm-plex-sans-arabic/ibm-plex-sans-arabic-latin-400-normal.woff2")
+    format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+    U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url("/fonts/ibm-plex-sans-arabic/ibm-plex-sans-arabic-arabic-500-normal.woff2")
+    format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1,
+    U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF,
+    U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC4,
+    U+10EFC-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24,
+    U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47,
+    U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59,
+    U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A,
+    U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89,
+    U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url("/fonts/ibm-plex-sans-arabic/ibm-plex-sans-arabic-latin-500-normal.woff2")
+    format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+    U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("/fonts/ibm-plex-sans-arabic/ibm-plex-sans-arabic-arabic-600-normal.woff2")
+    format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1,
+    U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF,
+    U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC4,
+    U+10EFC-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24,
+    U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47,
+    U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59,
+    U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A,
+    U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89,
+    U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("/fonts/ibm-plex-sans-arabic/ibm-plex-sans-arabic-latin-600-normal.woff2")
+    format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+    U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+.cookieConsentBar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1030;
+  background: #fff;
+  border-top: 1px solid #d2d6db;
+  box-shadow:
+    0 -12px 32px rgba(16, 24, 40, 0.16),
+    0 -2px 8px rgba(16, 24, 40, 0.08);
+  font-family: "IBM Plex Sans Arabic", sans-serif;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+  color: #384250;
+  text-align: start;
+  letter-spacing: normal;
+  text-transform: none;
+  animation: cookieConsentBarEnter 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cookieConsentBar *,
+.cookieConsentBar *::before,
+.cookieConsentBar *::after {
+  box-sizing: border-box;
+}
+
+@keyframes cookieConsentBarEnter {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cookieConsentBar {
+    animation: none;
+  }
+}
+
+@media print {
+  .cookieConsentBar {
+    display: none;
+  }
+}
+
+.cookieConsentBar__inner {
+  width: 100%;
+  max-width: 90%;
+  margin: 0 auto;
+  padding: 24px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+@media (min-width: 768px) {
+  .cookieConsentBar__inner {
+    max-width: 688px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .cookieConsentBar__inner {
+    max-width: 960px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .cookieConsentBar__inner {
+    max-width: 1200px;
+  }
+}
+
+@media (min-width: 1536px) {
+  .cookieConsentBar__inner {
+    max-width: 1440px;
+  }
+}
+
+.cookieConsentBar__head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 16px;
+}
+
+.cookieConsentBar__icon {
+  display: flex;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: #f3fcf6;
+  color: #1b8354;
+}
+
+.cookieConsentBar__icon svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+.cookieConsentBar__title {
+  margin: 0;
+  padding: 0;
+  color: #161616;
+  font-family: inherit;
+  font-size: 18px;
+  line-height: 28px;
+  font-weight: 600;
+  text-align: start;
+}
+
+.cookieConsentBar__text {
+  width: 100%;
+  margin: 0;
+  color: #384250;
+  font-size: 16px;
+  line-height: 24px;
+  text-align: start;
+}
+
+.cookieConsentBar__text a {
+  border-radius: 2px;
+  color: #1b8354;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cookieConsentBar__text a:hover {
+  color: #156a44;
+}
+
+.cookieConsentBar__text a:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #1b8354;
+}
+
+.cookieConsentBar__choices {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.cookieConsentBar__choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cookieConsentBar__choice label {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  color: #161616;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.cookieConsentBar__choice input:not(:disabled) + label {
+  cursor: pointer;
+}
+
+.cookieConsentBar__checkbox {
+  -webkit-appearance: none;
+  appearance: none;
+  position: static;
+  display: inline-block;
+  visibility: visible;
+  opacity: 1;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #6c737f;
+  border-radius: 2px;
+  background: transparent no-repeat center / 14px 14px;
+  box-shadow: none;
+  outline: none;
+  cursor: pointer;
+  transition: box-shadow 0.15s;
+}
+
+.cookieConsentBar__checkbox:checked {
+  border-color: #1b8354;
+  background-color: #1b8354;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+
+.cookieConsentBar__checkbox:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cookieConsentBar__checkbox:focus-visible {
+  border-color: #1b8354;
+  box-shadow: 0 0 0 3px #e5e7eb;
+}
+
+.cookieConsentBar__confirm {
+  display: flex;
+  width: 100%;
+  height: 40px;
+  margin: 0;
+  padding: 0 16px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: #1b8354;
+  color: #fff;
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.cookieConsentBar__confirm:hover {
+  background: #156a44;
+  color: #fff;
+}
+
+.cookieConsentBar__confirm:active {
+  background: #104631;
+}
+
+.cookieConsentBar__confirm:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 4px #0d121c;
+}
+
+/* Floating chat launcher matching Labiba widget placement */
+.chatLauncherRoot {
+  position: fixed;
+  bottom: 17px;
+  left: 85px;
+  z-index: 1029;
+  translate: 0 calc(-1 * var(--cookie-consent-bar-height, 0px));
+  transition: translate 0.2s ease;
+}
+
+.chatLauncherButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: 100%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.chatLauncherButton img {
+  display: block;
+  width: 56px;
+  height: 56px;
+  border-radius: 100%;
+  transform: rotateY(180deg);
+}
+
+.chatLauncherPanel {
+  position: absolute;
+  bottom: 68px;
+  left: 0;
+  width: 270px;
+  padding: 16px;
+  border: 1px solid #d2d6db;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 12px 28px rgba(16, 24, 40, 0.14);
+  color: #1f2548;
+  font-size: 14px;
+  line-height: 22px;
+  text-align: right;
+}
+
+.chatLauncherPanel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.chatLauncherPanel__title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #161616;
+}
+
+.chatLauncherPanel__close {
+  font-size: 18px;
+  line-height: 1;
+  color: #384250;
+  padding: 2px 6px;
+}
+
+.chatLauncherPanel__subtitle {
+  margin-bottom: 10px;
+  color: #384250;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.chatLauncherPanel__links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chatLauncherPanel__link {
+  color: #1b8354;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.chatLauncherPanel__link:hover {
+  color: #156a44;
+}
