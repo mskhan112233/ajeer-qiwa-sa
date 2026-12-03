@@ -1,12 +1,12 @@
 import { ADMIN_COPY } from "@/data/adminData";
-import type { AdminRecentLinkItem } from "@/types/verification";
+import type { AdminRecentLinkItem, NoticeEditTarget } from "@/types/verification";
 
 interface AdminRecentLinksProps {
   items: readonly AdminRecentLinkItem[];
   copiedId: string | null;
   onCopyItem: (token: string, id: string) => void;
-  onLoadItem: (token: string) => void;
-  onRemoveItem: (id: string) => void;
+  onLoadItem: (token: string, target: NoticeEditTarget) => void;
+  onRemoveItem: (id: string, token: string) => void;
   onClearAll: () => void;
 }
 
@@ -83,14 +83,19 @@ export function AdminRecentLinks({
               <button
                 type="button"
                 className="adminMiniBtn"
-                onClick={() => onLoadItem(item.token)}
+                onClick={() =>
+                  onLoadItem(item.token, {
+                    localItemId: item.id,
+                    originalToken: item.token,
+                  })
+                }
               >
                 تعديل
               </button>
               <button
                 type="button"
                 className="adminMiniBtn adminMiniBtn--danger"
-                onClick={() => onRemoveItem(item.id)}
+                onClick={() => onRemoveItem(item.id, item.token)}
               >
                 حذف
               </button>

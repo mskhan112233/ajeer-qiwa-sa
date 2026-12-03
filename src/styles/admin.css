@@ -976,3 +976,356 @@
   display: flex;
   justify-content: flex-start;
 }
+
+/* Edit Mode Banner & Saved Links Top Button */
+.adminBtn--savedTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  box-shadow: 0 4px 12px rgba(23, 103, 71, 0.22);
+}
+
+.adminEditModeBanner {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Fullscreen Interactive Saved Links Modal */
+.adminModalOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.adminModalPanel {
+  width: 100%;
+  max-width: 980px;
+  max-height: calc(100vh - 40px);
+  background: #ffffff;
+  border-radius: 18px;
+  border: 1px solid #d5dde5;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.adminModalHeader {
+  padding: 18px 22px;
+  border-bottom: 1px solid #e2e8f0;
+  background: linear-gradient(135deg, #f8fafc 0%, #ffffff 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.adminModalHeader__titleGroup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.adminModalHeader__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: #1f2548;
+}
+
+.adminModalHeader__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #176747;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.adminModalHeader__loading {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e40af;
+}
+
+.adminModalHeader__controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.adminViewSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 11px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+}
+
+.adminViewIconBtn {
+  width: 36px;
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.adminViewIconBtn:hover {
+  color: #1f2548;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.adminViewIconBtn--active {
+  background: #176747;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(23, 103, 71, 0.25);
+}
+
+.adminViewIconBtn--active:hover {
+  background: #145a3e;
+  color: #ffffff;
+}
+
+.adminModalCloseBtn {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1f2548;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.adminModalCloseBtn:hover {
+  border-color: #9f2f23;
+  color: #9f2f23;
+  background: #fef2f2;
+}
+
+.adminModalBody {
+  padding: 20px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.adminModalCloudBanner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #d5dde5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2548;
+}
+
+.adminModalEmpty {
+  padding: 36px 20px;
+  text-align: center;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.adminSavedLinksGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+  gap: 14px;
+}
+
+.adminSavedLinksList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adminSavedCard {
+  background: #f8fafc;
+  border: 1px solid #d5dde5;
+  border-radius: 14px;
+  padding: 15px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.adminSavedCard:hover {
+  border-color: #176747;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+}
+
+.adminSavedCard--grid {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.adminSavedCard--list {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.adminSavedCard__info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.adminSavedCard__topRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adminSavedCard__permit {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #1f2548;
+}
+
+.adminSavedCard__worker {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #334155;
+  word-break: break-word;
+}
+
+.adminSavedCard__metaRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adminSavedCard__source {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #1f2548;
+}
+
+.adminSavedCard__email {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #176747;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  word-break: break-all;
+}
+
+.adminSavedCard__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adminSavedActionBtn {
+  padding: 7px 13px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1f2548;
+  transition: all 0.16s ease;
+}
+
+.adminSavedActionBtn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.adminSavedActionBtn--edit:hover:not(:disabled) {
+  background: #1f2548;
+  border-color: #1f2548;
+  color: #ffffff;
+}
+
+.adminSavedActionBtn--copy:hover:not(:disabled),
+.adminSavedActionBtn--copied {
+  background: #ecfdf5;
+  border-color: #176747;
+  color: #176747;
+}
+
+.adminSavedActionBtn--delete:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #9f2f23;
+  color: #9f2f23;
+}
+
+@media (max-width: 639.98px) {
+  .adminModalOverlay {
+    padding: 10px;
+  }
+
+  .adminModalPanel {
+    max-height: calc(100vh - 20px);
+    border-radius: 14px;
+  }
+
+  .adminModalHeader,
+  .adminModalBody {
+    padding: 14px;
+  }
+
+  .adminSavedLinksGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -16,6 +16,7 @@ import {
 import type {
   AdminNoticeFormData,
   AdminRecentLinkItem,
+  NoticeEditTarget,
   VerificationResultState,
 } from "@/types/verification";
 import {
@@ -153,6 +154,9 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [generatedNotice, setGeneratedNotice] = useState<boolean>(false);
+  const [editingTarget, setEditingTarget] = useState<NoticeEditTarget | null>(
+    null
+  );
 
   const origin = useSyncExternalStore(
     subscribeNoop,
@@ -222,11 +226,16 @@ export function useAdminNoticeBuilder(initialToken?: string) {
 
   const resetDefaults = useCallback(() => {
     setFormData({ ...DEFAULT_ADMIN_FORM_DATA });
+    setEditingTarget(null);
+  }, []);
+
+  const clearEditingTarget = useCallback(() => {
+    setEditingTarget(null);
   }, []);
 
   const saveCurrentToHistory = useCallback(() => {
     const nextItem: AdminRecentLinkItem = {
-      id: `${Date.now()}`,
+      id: editingTarget?.localItemId ?? `${Date.now()}`,
       token,
       permitNumber: formData.permitNumber || "-",
       workerName: formData.workerName || "-",
@@ -234,10 +243,23 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       createdAtIso: new Date().toISOString(),
     };
 
-    const deduped = recentLinks.filter((item) => item.token !== token);
-    saveRecentLinks([nextItem, ...deduped].slice(0, 8));
+    const deduped = recentLinks.filter(
+      (item) =>
+        item.token !== token &&
+        item.id !== editingTarget?.localItemId &&
+        item.token !== editingTarget?.originalToken
+    );
+    saveRecentLinks([nextItem, ...deduped].slice(0, 12));
     setGeneratedNotice(true);
-  }, [formData.permitNumber, formData.state, formData.workerName, recentLinks, token]);
+  }, [
+    editingTarget?.localItemId,
+    editingTarget?.originalToken,
+    formData.permitNumber,
+    formData.state,
+    formData.workerName,
+    recentLinks,
+    token,
+  ]);
 
   const copyShareUrl = useCallback(
     async (targetToken?: string, feedbackKey = "main") => {
@@ -251,15 +273,31 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     [origin, token]
   );
 
-  const loadHistoryToken = useCallback((historyToken: string) => {
-    setFormData(noticeTokenToFormData(historyToken));
-  }, []);
+  const loadHistoryToken = useCallback(
+    (historyToken: string, target?: NoticeEditTarget | null) => {
+      setFormData(noticeTokenToFormData(historyToken));
+      setEditingTarget(target ?? null);
+    },
+    []
+  );
 
   const removeHistoryItem = useCallback(
-    (id: string) => {
-      saveRecentLinks(recentLinks.filter((item) => item.id !== id));
+    (id: string, targetToken?: string) => {
+      saveRecentLinks(
+        recentLinks.filter(
+          (item) =>
+            item.id !== id && (!targetToken || item.token !== targetToken)
+        )
+      );
+      if (
+        editingTarget &&
+        (editingTarget.localItemId === id ||
+          (targetToken && editingTarget.originalToken === targetToken))
+      ) {
+        setEditingTarget(null);
+      }
     },
-    [recentLinks]
+    [editingTarget, recentLinks]
   );
 
   const clearHistory = useCallback(() => {
@@ -276,6 +314,9 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     setShowAdvanced,
     copiedId,
     generatedNotice,
+    editingTarget,
+    setEditingTarget,
+    clearEditingTarget,
     recentLinks,
     updateField,
     switchStatus,

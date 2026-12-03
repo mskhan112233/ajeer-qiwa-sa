@@ -338,6 +338,7 @@ export async function deleteDriveAccountFromFirestore(
 }
 
 export interface SaveNoticeFirestoreInput {
+  existingNoticeId?: string;
   formData: AdminNoticeFormData;
   token: string;
   shareUrl: string;
@@ -361,7 +362,11 @@ export async function saveNoticeToFirestore(
     input.formData.permitNumber.trim() || "permit",
     64
   );
-  const noticeId = buildFirestoreNoticeId(input.token, permitNumber);
+  const noticeId = clampString(
+    input.existingNoticeId?.trim() ||
+      buildFirestoreNoticeId(input.token, permitNumber),
+    64
+  );
   const docRef = doc(db, FIRESTORE_COLLECTION_NOTICES, noticeId);
   const existingSnap = await getDoc(docRef);
   const nowIso = new Date().toISOString();

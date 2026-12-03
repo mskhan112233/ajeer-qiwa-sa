@@ -30,7 +30,7 @@ interface AdminCloudSyncCardProps {
   onDisconnect: () => void;
   onSyncCurrent: () => void;
   onCopyItem: (token: string, id: string) => void;
-  onDeleteItem: (id: string) => void;
+  onDeleteItem: (record: SyncedNoticeRecord) => void;
   backToAdminHref: string;
 }
 
@@ -465,7 +465,7 @@ export function AdminCloudSyncCard({
                   <button
                     type="button"
                     className="adminMiniBtn adminMiniBtn--danger"
-                    onClick={() => onDeleteItem(item.id)}
+                    onClick={() => onDeleteItem(item)}
                   >
                     حذف
                   </button>

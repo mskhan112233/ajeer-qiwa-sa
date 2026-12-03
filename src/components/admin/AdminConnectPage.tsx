@@ -112,7 +112,7 @@ function AdminConnectContent({ initialToken }: AdminConnectPageProps) {
           onCopyItem={(itemToken, itemId) =>
             void copyShareUrl(itemToken, itemId)
           }
-          onDeleteItem={(id) => void deleteCloudNotice(id)}
+          onDeleteItem={(record) => void deleteCloudNotice(record)}
           backToAdminHref={backToAdminHref}
         />
       </main>

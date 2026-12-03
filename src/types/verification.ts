@@ -135,3 +135,12 @@ export interface CloudSyncStatus {
   actionUrl?: string;
   actionLabel?: string;
 }
+
+export interface NoticeEditTarget {
+  cloudNoticeId?: string;
+  driveFileId?: string;
+  driveFolderId?: string;
+  driveAccountEmail?: string;
+  localItemId?: string;
+  originalToken?: string;
+}

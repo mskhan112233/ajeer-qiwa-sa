@@ -1,21 +1,30 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { AdminFieldInput } from "@/components/admin/AdminFieldInput";
 import { AdminGeneratedLinkCard } from "@/components/admin/AdminGeneratedLinkCard";
 import { AdminLivePreview } from "@/components/admin/AdminLivePreview";
 import { AdminRecentLinks } from "@/components/admin/AdminRecentLinks";
+import { AdminSavedLinksModal } from "@/components/admin/AdminSavedLinksModal";
 import { AdminStatusSelector } from "@/components/admin/AdminStatusSelector";
 import { ADMIN_COPY, ADMIN_GENDER_SUGGESTIONS } from "@/data/adminData";
 import { useAdminNoticeBuilder } from "@/hooks/useAdminNoticeBuilder";
 import { useCloudStorageSync } from "@/hooks/useCloudStorageSync";
 import { useRouteToken } from "@/hooks/useRouteToken";
+import type {
+  AdminRecentLinkItem,
+  NoticeEditTarget,
+  SyncedNoticeRecord,
+} from "@/types/verification";
 
 interface AdminPanelPageProps {
   initialToken?: string;
 }
 
 function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
+  const [isSavedModalOpen, setIsSavedModalOpen] = useState<boolean>(false);
+
   const {
     formData,
     token,
@@ -26,6 +35,9 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     setShowAdvanced,
     copiedId,
     generatedNotice,
+    editingTarget,
+    setEditingTarget,
+    clearEditingTarget,
     recentLinks,
     updateField,
     switchStatus,
@@ -37,16 +49,71 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     clearHistory,
   } = useAdminNoticeBuilder(initialToken);
 
-  const { syncNoticeToCloud } = useCloudStorageSync();
+  const {
+    isConnected,
+    isLoadingNotices,
+    cloudNotices,
+    connectGoogleDrive,
+    syncNoticeToCloud,
+    deleteCloudNotice,
+    quickLoadCloudLinks,
+  } = useCloudStorageSync();
+
+  const handleOpenSavedModal = () => {
+    setIsSavedModalOpen(true);
+    void quickLoadCloudLinks();
+  };
 
   const handleSaveAndSync = () => {
+    const targetSnapshot = editingTarget;
     saveCurrentToHistory();
     void syncNoticeToCloud({
       formData,
       token,
       shareUrl: fullShareUrl,
+      existingTarget: targetSnapshot,
       requireInteractiveAuth: false,
+    }).then((savedRecord) => {
+      if (savedRecord && targetSnapshot) {
+        setEditingTarget({
+          cloudNoticeId: savedRecord.id,
+          driveFileId: savedRecord.driveFileId,
+          driveFolderId: savedRecord.driveFolderId,
+          driveAccountEmail: savedRecord.driveAccountEmail,
+          localItemId: targetSnapshot.localItemId,
+          originalToken: savedRecord.token,
+        });
+      }
     });
+  };
+
+  const handleEditSavedItem = (
+    itemToken: string,
+    target: NoticeEditTarget
+  ) => {
+    loadHistoryToken(itemToken, target);
+    setIsSavedModalOpen(false);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const handleDeleteSavedItem = async (target: {
+    cloudRecord?: SyncedNoticeRecord;
+    localItem?: AdminRecentLinkItem;
+  }) => {
+    if (target.cloudRecord) {
+      const ok = await deleteCloudNotice(target.cloudRecord);
+      if (!ok) {
+        return;
+      }
+    }
+
+    if (target.localItem) {
+      removeHistoryItem(target.localItem.id, target.localItem.token);
+    } else if (target.cloudRecord) {
+      removeHistoryItem(target.cloudRecord.id, target.cloudRecord.token);
+    }
   };
 
   return (
@@ -65,6 +132,29 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
           </div>
 
           <div className="adminHeader__actions">
+            <button
+              type="button"
+              className="adminBtn adminBtn--primary adminBtn--savedTrigger"
+              onClick={handleOpenSavedModal}
+            >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                <rect x="14" y="14" width="7" height="7" rx="1.5" />
+              </svg>
+              <span>الروابط المحفوظة</span>
+            </button>
             <button
               type="button"
               className="adminBtn adminBtn--outline"
@@ -324,9 +414,25 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
 
             {/* Form Actions */}
             <section className="adminCard">
+              {editingTarget ? (
+                <div className="adminEditModeBanner" role="status">
+                  <span>
+                    وضع التعديل نشط — الحفظ سيحدّث نفس الملف في Firebase و Google
+                    Drive
+                  </span>
+                  <button
+                    type="button"
+                    className="adminMiniBtn"
+                    onClick={clearEditingTarget}
+                  >
+                    إنشاء جديد
+                  </button>
+                </div>
+              ) : null}
+
               <div className="adminFormActions">
                 <button type="submit" className="adminBtn adminBtn--primary">
-                  {ADMIN_COPY.generateLinkLabel}
+                  {editingTarget ? "حفظ التعديلات" : ADMIN_COPY.generateLinkLabel}
                 </button>
 
                 <button
@@ -340,8 +446,9 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
 
               {generatedNotice ? (
                 <div className="adminSavedBanner" role="status">
-                  تم إنشاء الرابط وحفظه في السجل بنجاح! يمكنك الآن نسخه أو فتحه
-                  مباشرة.
+                  {editingTarget
+                    ? "تم تحديث التصريح وتحديث الرابط وحفظ التعديل بنجاح!"
+                    : "تم إنشاء الرابط وحفظه في السجل بنجاح! يمكنك الآن نسخه أو فتحه مباشرة."}
                 </div>
               ) : null}
             </section>
@@ -370,6 +477,26 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
           </aside>
         </div>
       </main>
+
+      <AdminSavedLinksModal
+        isOpen={isSavedModalOpen}
+        isConnected={isConnected}
+        isLoading={isLoadingNotices}
+        cloudNotices={cloudNotices}
+        localLinks={recentLinks}
+        copiedId={copiedId}
+        onClose={() => setIsSavedModalOpen(false)}
+        onConnectCloud={() =>
+          void connectGoogleDrive().then((res) => {
+            if (res) {
+              void quickLoadCloudLinks();
+            }
+          })
+        }
+        onCopyToken={(itemToken, key) => void copyShareUrl(itemToken, key)}
+        onEditItem={handleEditSavedItem}
+        onDeleteItem={handleDeleteSavedItem}
+      />
     </div>
   );
 }

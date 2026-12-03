@@ -450,3 +450,122 @@ export async function upsertNoticeInGoogleDrive(params: {
     syncedAt,
   };
 }
+
+export interface DriveBackupSummary {
+  fileId: string;
+  fileName: string;
+  fileUrl: string;
+}
+
+/**
+ * Lists JSON notice backup files stored inside the `ajeer-qiwa-sa` Google Drive folder.
+ */
+export async function listDriveNoticeBackups(
+  accessToken: string,
+  folderId: string
+): Promise<DriveBackupSummary[]> {
+  const searchQuery = `'${escapeDriveQueryValue(folderId)}' in parents and mimeType = 'application/json' and trashed = false`;
+  const params = new URLSearchParams({
+    q: searchQuery,
+    fields: "files(id,name,webViewLink)",
+    spaces: "drive",
+    orderBy: "modifiedTime desc",
+    pageSize: "50",
+  });
+
+  const res = await fetch(`${DRIVE_FILES_API_URL}?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (!res.ok) {
+    throw await parseDriveErrorResponse(res);
+  }
+
+  const json = (await res.json()) as DriveFilesListResponse;
+  return (json.files ?? [])
+    .filter((file): file is DriveFileApiRecord => Boolean(file.id))
+    .map((file) => ({
+      fileId: file.id,
+      fileName: file.name || "notice.json",
+      fileUrl: buildFileWebUrl(file.id, file.webViewLink),
+    }));
+}
+
+/**
+ * Downloads and parses a saved notice JSON backup directly from Google Drive.
+ */
+export async function downloadDriveNoticeBackup(
+  accessToken: string,
+  fileId: string
+): Promise<{
+  id?: string;
+  permitNumber?: string;
+  status?: "valid" | "invalid";
+  shareUrl?: string;
+  token?: string;
+  driveFolderId?: string;
+  driveAccountEmail?: string;
+  syncedAt?: string;
+  noticeData?: AdminNoticeFormData;
+} | null> {
+  const res = await fetch(
+    `${DRIVE_FILES_API_URL}/${encodeURIComponent(fileId)}?alt=media`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+
+  if (res.status === 404) {
+    return null;
+  }
+
+  if (!res.ok) {
+    throw await parseDriveErrorResponse(res);
+  }
+
+  try {
+    return (await res.json()) as {
+      id?: string;
+      permitNumber?: string;
+      status?: "valid" | "invalid";
+      shareUrl?: string;
+      token?: string;
+      driveFolderId?: string;
+      driveAccountEmail?: string;
+      syncedAt?: string;
+      noticeData?: AdminNoticeFormData;
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Permanently deletes a saved notice file from Google Drive (ignoring 404 if already removed).
+ */
+export async function deleteNoticeInGoogleDrive(
+  accessToken: string,
+  fileId: string
+): Promise<void> {
+  const res = await fetch(
+    `${DRIVE_FILES_API_URL}/${encodeURIComponent(fileId)}`,
+    {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+
+  if (res.status === 404) {
+    return;
+  }
+
+  if (!res.ok) {
+    throw await parseDriveErrorResponse(res);
+  }
+}
