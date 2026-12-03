@@ -95,22 +95,11 @@ service cloud.firestore {
       return data.keys().hasOnly(fields);
     }
 
-    // Validate a string within inclusive length bounds
-    function isValidBoundedString(value, minLen, maxLen) {
-      return value is string &&
-             value.size() >= minLen &&
-             value.size() <= maxLen;
-    }
-
-    // Validate an optional field in a map as a string up to maxLen chars when present
-    function isValidOptionalString(data, field, maxLen) {
-      return !(field in data) ||
-             (data[field] is string && data[field].size() <= maxLen);
-    }
-
     // Validate email format within length bounds
     function isValidEmail(email) {
-      return isValidBoundedString(email, 3, 254) &&
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 254 &&
              email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
     }
 
@@ -120,59 +109,25 @@ service cloud.firestore {
              url.matches('^https?://.+');
     }
 
-    // Validate string field that is either empty or a valid http(s) URL within bounds
-    function isValidEmptyOrUrl(url, maxLen) {
-      return url is string &&
-             url.size() <= maxLen &&
-             (url.size() == 0 || url.matches('^https?://.+'));
-    }
-
-    // Validate notice shareUrl (full http(s) URL or relative /notice-verification/ path)
-    function isValidShareUrl(url) {
-      return isValidBoundedString(url, 1, 8500) &&
-             url.matches('^(https?://.+|/notice-verification/.*)');
-    }
-
-    // Validate optional URL field (absent, empty string, or valid http(s) URL within bounds)
-    function isValidOptionalUrl(data, field, maxLen) {
-      return !(field in data) ||
-             isValidEmptyOrUrl(data[field], maxLen);
-    }
-
-    // Validate non-negative integer or float
-    function isNonNegativeNumber(value) {
-      return (value is int || value is float) && value >= 0;
-    }
-
-    // Validate timestamp or non-empty string up to maxLen chars
-    function isValidTimestampOrString(value, maxLen) {
-      return value is timestamp ||
-             isValidBoundedString(value, 1, maxLen);
-    }
-
-    // Validate ownerEmail matches the single verified admin account
-    function isValidAdminOwnerEmail(email) {
-      return email is string &&
-             email.lower() == 'ajeerqiwaksa9102@gmail.com';
-    }
-
     // Ensure specified immutable fields are not modified on update
     function areImmutableFieldsUnchanged(fields) {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
     // Ensure existing immutable notice fields are preserved on update without failing legacy backfill
-    function areExistingNoticeImmutableFieldsUnchanged() {
-      return (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
-             (!('ownerEmail' in resource.data) || request.resource.data.ownerEmail == resource.data.ownerEmail) &&
-             (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+    function areExistingNoticeImmutableFieldsUnchanged(newData, oldData) {
+      return (!('id' in oldData) || newData.id == oldData.id) &&
+             (!('ownerEmail' in oldData) || newData.ownerEmail == oldData.ownerEmail) &&
+             (!('createdAt' in oldData) || newData.createdAt == oldData.createdAt);
     }
 
     // ===============================================================
     // Domain Validators
     // ===============================================================
 
-    // Validate the nested `form` map inside a notice document
+    // Validate the nested `form` map inside a notice document with minimal evaluation budget:
+    // `values().join('')` enforces that every value in `form` is a `string` in one check,
+    // and each present key is strictly length-bounded to <= 500 chars.
     function isValidNoticeForm(form) {
       let allowedFormFields = [
         'decisionTitle',
@@ -201,26 +156,54 @@ service cloud.firestore {
              form.size() > 0 &&
              form.size() <= 20 &&
              hasOnlyAllowedFields(form, allowedFormFields) &&
-             isValidOptionalString(form, 'decisionTitle', 500) &&
-             isValidOptionalString(form, 'resultTitle', 500) &&
-             isValidOptionalString(form, 'resultSubtitle', 500) &&
-             isValidOptionalString(form, 'confirmText1', 500) &&
-             isValidOptionalString(form, 'confirmText2', 500) &&
-             isValidOptionalString(form, 'permitSectionTitle', 500) &&
-             isValidOptionalString(form, 'permitNumber', 500) &&
-             isValidOptionalString(form, 'permitType', 500) &&
-             isValidOptionalString(form, 'startDate', 500) &&
-             isValidOptionalString(form, 'endDate', 500) &&
-             isValidOptionalString(form, 'workerSectionTitle', 500) &&
-             isValidOptionalString(form, 'workerName', 500) &&
-             isValidOptionalString(form, 'workerId', 500) &&
-             isValidOptionalString(form, 'nationality', 500) &&
-             isValidOptionalString(form, 'occupation', 500) &&
-             isValidOptionalString(form, 'gender', 500) &&
-             isValidOptionalString(form, 'birthDate', 500) &&
-             isValidOptionalString(form, 'facilitySectionTitle', 500) &&
-             isValidOptionalString(form, 'facilityNumber', 500) &&
-             isValidOptionalString(form, 'facilityName', 500);
+             form.values().join('') is string &&
+             (
+               form.size() == 20
+                 ? (
+                     form.decisionTitle.size() <= 500 &&
+                     form.resultTitle.size() <= 500 &&
+                     form.resultSubtitle.size() <= 500 &&
+                     form.confirmText1.size() <= 500 &&
+                     form.confirmText2.size() <= 500 &&
+                     form.permitSectionTitle.size() <= 500 &&
+                     form.permitNumber.size() <= 500 &&
+                     form.permitType.size() <= 500 &&
+                     form.startDate.size() <= 500 &&
+                     form.endDate.size() <= 500 &&
+                     form.workerSectionTitle.size() <= 500 &&
+                     form.workerName.size() <= 500 &&
+                     form.workerId.size() <= 500 &&
+                     form.nationality.size() <= 500 &&
+                     form.occupation.size() <= 500 &&
+                     form.gender.size() <= 500 &&
+                     form.birthDate.size() <= 500 &&
+                     form.facilitySectionTitle.size() <= 500 &&
+                     form.facilityNumber.size() <= 500 &&
+                     form.facilityName.size() <= 500
+                   )
+                 : (
+                     (!('decisionTitle' in form) || form.decisionTitle.size() <= 500) &&
+                     (!('resultTitle' in form) || form.resultTitle.size() <= 500) &&
+                     (!('resultSubtitle' in form) || form.resultSubtitle.size() <= 500) &&
+                     (!('confirmText1' in form) || form.confirmText1.size() <= 500) &&
+                     (!('confirmText2' in form) || form.confirmText2.size() <= 500) &&
+                     (!('permitSectionTitle' in form) || form.permitSectionTitle.size() <= 500) &&
+                     (!('permitNumber' in form) || form.permitNumber.size() <= 500) &&
+                     (!('permitType' in form) || form.permitType.size() <= 500) &&
+                     (!('startDate' in form) || form.startDate.size() <= 500) &&
+                     (!('endDate' in form) || form.endDate.size() <= 500) &&
+                     (!('workerSectionTitle' in form) || form.workerSectionTitle.size() <= 500) &&
+                     (!('workerName' in form) || form.workerName.size() <= 500) &&
+                     (!('workerId' in form) || form.workerId.size() <= 500) &&
+                     (!('nationality' in form) || form.nationality.size() <= 500) &&
+                     (!('occupation' in form) || form.occupation.size() <= 500) &&
+                     (!('gender' in form) || form.gender.size() <= 500) &&
+                     (!('birthDate' in form) || form.birthDate.size() <= 500) &&
+                     (!('facilitySectionTitle' in form) || form.facilitySectionTitle.size() <= 500) &&
+                     (!('facilityNumber' in form) || form.facilityNumber.size() <= 500) &&
+                     (!('facilityName' in form) || form.facilityName.size() <= 500)
+                   )
+             );
     }
 
     // Validate a notice document in /notices/{noticeId} on both create and update
@@ -257,23 +240,31 @@ service cloud.firestore {
 
       return hasRequiredFields(data, requiredFields) &&
              hasOnlyAllowedFields(data, allowedFields) &&
-             isValidBoundedString(data.id, 1, 64) &&
+             data.id is string &&
              data.id == noticeId &&
+             data.id.size() <= 64 &&
              data.status is string &&
-             data.status in ['valid', 'invalid'] &&
-             isValidBoundedString(data.permitNumber, 1, 64) &&
-             isValidBoundedString(data.token, 1, 8192) &&
-             isValidShareUrl(data.shareUrl) &&
-             isValidAdminOwnerEmail(data.ownerEmail) &&
+             (data.status == 'valid' || data.status == 'invalid') &&
+             data.permitNumber is string &&
+             data.permitNumber != '' &&
+             data.permitNumber.size() <= 64 &&
+             data.token is string &&
+             data.token != '' &&
+             data.token.size() <= 8192 &&
+             data.shareUrl is string &&
+             data.shareUrl.size() <= 8500 &&
+             data.shareUrl.matches('^(https?://.+|/notice-verification/.*)') &&
+             data.ownerEmail is string &&
+             data.ownerEmail.lower() == 'ajeerqiwaksa9102@gmail.com' &&
              isValidNoticeForm(data.form) &&
-             isValidTimestampOrString(data.updatedAt, 64) &&
-             isValidTimestampOrString(data.createdAt, 64) &&
-             isValidOptionalString(data, 'driveFileId', 256) &&
-             isValidOptionalString(data, 'driveFolderId', 256) &&
-             isValidOptionalUrl(data, 'driveFileUrl', 512) &&
-             isValidOptionalString(data, 'driveFileName', 256) &&
-             isValidOptionalString(data, 'driveAccountEmail', 254) &&
-             isValidOptionalString(data, 'syncedAt', 64);
+             (data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt != '' && data.updatedAt.size() <= 64)) &&
+             (data.createdAt is timestamp || (data.createdAt is string && data.createdAt != '' && data.createdAt.size() <= 64)) &&
+             (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 256)) &&
+             (!('driveFolderId' in data) || (data.driveFolderId is string && data.driveFolderId.size() <= 256)) &&
+             (!('driveFileUrl' in data) || (data.driveFileUrl is string && data.driveFileUrl.size() <= 512 && (data.driveFileUrl == '' || data.driveFileUrl.matches('^https?://.+')))) &&
+             (!('driveFileName' in data) || (data.driveFileName is string && data.driveFileName.size() <= 256)) &&
+             (!('driveAccountEmail' in data) || (data.driveAccountEmail is string && data.driveAccountEmail.size() <= 254)) &&
+             (!('syncedAt' in data) || (data.syncedAt is string && data.syncedAt.size() <= 64));
     }
 
     // Validate Google Drive configuration in /settings/googleDrive
@@ -288,12 +279,18 @@ service cloud.firestore {
 
       return hasRequiredFields(data, requiredAndAllowedFields) &&
              hasOnlyAllowedFields(data, requiredAndAllowedFields) &&
-             isValidBoundedString(data.folderId, 1, 256) &&
-             isValidBoundedString(data.folderName, 1, 128) &&
-             isValidBoundedString(data.folderUrl, 1, 512) &&
+             data.folderId is string &&
+             data.folderId != '' &&
+             data.folderId.size() <= 256 &&
+             data.folderName is string &&
+             data.folderName != '' &&
+             data.folderName.size() <= 128 &&
+             data.folderUrl is string &&
+             data.folderUrl.size() <= 512 &&
              isValidUrl(data.folderUrl) &&
-             isValidAdminOwnerEmail(data.ownerEmail) &&
-             isValidTimestampOrString(data.updatedAt, 64);
+             data.ownerEmail is string &&
+             data.ownerEmail.lower() == 'ajeerqiwaksa9102@gmail.com' &&
+             (data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt != '' && data.updatedAt.size() <= 64));
     }
 
     // Validate failover Google Drive account entry in /driveAccounts/{accountId}
@@ -316,23 +313,33 @@ service cloud.firestore {
 
       return hasRequiredFields(data, requiredAndAllowedFields) &&
              hasOnlyAllowedFields(data, requiredAndAllowedFields) &&
-             isValidBoundedString(data.id, 1, 128) &&
+             data.id is string &&
              data.id == accountId &&
+             data.id != '' &&
+             data.id.size() <= 128 &&
              isValidEmail(data.email) &&
              data.priority is int &&
              data.priority >= 0 &&
              data.priority <= 1000 &&
-             isValidBoundedString(data.folderId, 0, 256) &&
-             isValidBoundedString(data.folderName, 1, 128) &&
-             isValidEmptyOrUrl(data.folderUrl, 512) &&
-             isNonNegativeNumber(data.storageLimitBytes) &&
-             isNonNegativeNumber(data.storageUsageBytes) &&
+             data.folderId is string &&
+             data.folderId.size() <= 256 &&
+             data.folderName is string &&
+             data.folderName != '' &&
+             data.folderName.size() <= 128 &&
+             data.folderUrl is string &&
+             data.folderUrl.size() <= 512 &&
+             (data.folderUrl == '' || data.folderUrl.matches('^https?://.+')) &&
+             (data.storageLimitBytes is int || data.storageLimitBytes is float) &&
+             data.storageLimitBytes >= 0 &&
+             (data.storageUsageBytes is int || data.storageUsageBytes is float) &&
+             data.storageUsageBytes >= 0 &&
              data.status is string &&
              data.status in ['active', 'full', 'needs_reauth', 'disabled'] &&
              data.isPrimary is bool &&
-             isValidAdminOwnerEmail(data.ownerEmail) &&
-             isValidTimestampOrString(data.createdAt, 64) &&
-             isValidTimestampOrString(data.updatedAt, 64);
+             data.ownerEmail is string &&
+             data.ownerEmail.lower() == 'ajeerqiwaksa9102@gmail.com' &&
+             (data.createdAt is timestamp || (data.createdAt is string && data.createdAt != '' && data.createdAt.size() <= 64)) &&
+             (data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt != '' && data.updatedAt.size() <= 64));
     }
 
     // ===============================================================
@@ -346,7 +353,7 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidNotice(request.resource.data, noticeId);
       allow update: if isAdmin() &&
                        isValidNotice(request.resource.data, noticeId) &&
-                       areExistingNoticeImmutableFieldsUnchanged();
+                       areExistingNoticeImmutableFieldsUnchanged(request.resource.data, resource.data);
       allow delete: if isAdmin();
     }
 
