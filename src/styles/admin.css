@@ -1409,4 +1409,211 @@
   .adminSavedLinksGrid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .adminSavePopupCard {
+    padding: 18px 16px;
+    border-radius: 16px;
+  }
+
+  .adminSavePopup__actions {
+    flex-direction: column;
+  }
+
+  .adminSavePopup__actions .adminBtn {
+    width: 100%;
+  }
+}
+
+/* Admin Save Success Popup Modal */
+.adminSavePopupOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.adminSavePopupCard {
+  width: 100%;
+  max-width: 520px;
+  background: #ffffff;
+  border: 1px solid #d2d6db;
+  border-radius: 20px;
+  box-shadow: 0 24px 48px rgba(15, 23, 42, 0.22);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  direction: rtl;
+  color: #1f2548;
+  animation: adminPopupEnter 0.18s ease-out;
+}
+
+@keyframes adminPopupEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.adminSavePopup__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.adminSavePopup__iconWrap {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #176747;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.adminSavePopup__spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 2.5px solid #a7f3d0;
+  border-top-color: #176747;
+  animation: adminPopupSpin 0.7s linear infinite;
+}
+
+@keyframes adminPopupSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.adminSavePopup__closeIcon {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.adminSavePopup__closeIcon:hover {
+  border-color: #cbd5e1;
+  color: #1f2548;
+}
+
+.adminSavePopup__title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  color: #1f2548;
+  line-height: 1.4;
+}
+
+.adminSavePopup__pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.adminSavePopup__pill {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.adminSavePopup__pill--done {
+  background: #ecfdf5;
+  color: #176747;
+  border: 1px solid #a7f3d0;
+}
+
+.adminSavePopup__pill--pending {
+  background: #f0fdf4;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+}
+
+.adminSavePopup__pill--neutral {
+  background: #f8fafc;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+
+.adminSavePopup__summary {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.adminSavePopup__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+
+.adminSavePopup__label {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.adminSavePopup__value {
+  color: #1f2548;
+  font-weight: 700;
+}
+
+.adminSavePopup__email {
+  color: #176747;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.adminSavePopup__linkBox {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: #1f2548;
+  word-break: break-all;
+  max-height: 78px;
+  overflow-y: auto;
+}
+
+.adminSavePopup__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.adminSavePopup__connectHint {
+  padding-top: 2px;
+  text-align: center;
 }

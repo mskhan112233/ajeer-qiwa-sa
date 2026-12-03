@@ -1,9 +1,14 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { AdminFieldInput } from "@/components/admin/AdminFieldInput";
 import { AdminGeneratedLinkCard } from "@/components/admin/AdminGeneratedLinkCard";
 import { AdminLivePreview } from "@/components/admin/AdminLivePreview";
+import {
+  AdminSaveSuccessModal,
+  type SavePopupData,
+} from "@/components/admin/AdminSaveSuccessModal";
 import { AdminStatusSelector } from "@/components/admin/AdminStatusSelector";
 import { ADMIN_COPY, ADMIN_GENDER_SUGGESTIONS } from "@/data/adminData";
 import {
@@ -39,35 +44,80 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
   } = useAdminNoticeBuilder(initialToken);
 
   const { syncNoticeToCloud, syncStatus } = useCloudStorageSync();
+  const [savePopup, setSavePopup] = useState<SavePopupData>({
+    isOpen: false,
+    isSaving: false,
+    permitNumber: "",
+    workerName: "",
+    token: "",
+    shareUrl: "",
+    savedRecord: null,
+  });
 
   const savedPageHref = initialToken
     ? `/notice-verification/${initialToken}/next/saved`
     : "/next/saved";
+  const connectPageHref = initialToken
+    ? `/notice-verification/${initialToken}/next/connect`
+    : "/next/connect";
 
   const handleSaveAndSync = () => {
     const targetSnapshot = editingTarget;
+    const tokenSnapshot = token;
+    const shareUrlSnapshot = fullShareUrl;
+    const permitSnapshot = formData.permitNumber.trim() || "-";
+    const workerSnapshot = formData.workerName.trim() || "-";
+
     saveCurrentToHistory();
+    setSavePopup({
+      isOpen: true,
+      isSaving: true,
+      permitNumber: permitSnapshot,
+      workerName: workerSnapshot,
+      token: tokenSnapshot,
+      shareUrl: shareUrlSnapshot,
+      savedRecord: null,
+    });
+
     void syncNoticeToCloud({
       formData,
-      token,
-      shareUrl: fullShareUrl,
+      token: tokenSnapshot,
+      shareUrl: shareUrlSnapshot,
       existingTarget: targetSnapshot,
       requireInteractiveAuth: false,
-    }).then((savedRecord) => {
-      if (savedRecord && targetSnapshot) {
-        const nextTarget = {
-          cloudNoticeId: savedRecord.id,
-          driveFileId: savedRecord.driveFileId,
-          driveFolderId: savedRecord.driveFolderId,
-          driveAccountEmail: savedRecord.driveAccountEmail,
-          localItemId: targetSnapshot.localItemId,
-          originalToken: savedRecord.token,
-          formData: savedRecord.form,
-        };
-        setEditingTarget(nextTarget);
-        savePendingEditTarget(nextTarget);
-      }
-    });
+    })
+      .then((savedRecord) => {
+        setSavePopup((prev) =>
+          prev.token === tokenSnapshot
+            ? {
+                ...prev,
+                isSaving: false,
+                savedRecord: savedRecord ?? null,
+              }
+            : prev
+        );
+
+        if (savedRecord && targetSnapshot) {
+          const nextTarget = {
+            cloudNoticeId: savedRecord.id,
+            driveFileId: savedRecord.driveFileId,
+            driveFolderId: savedRecord.driveFolderId,
+            driveAccountEmail: savedRecord.driveAccountEmail,
+            localItemId: targetSnapshot.localItemId,
+            originalToken: savedRecord.token,
+            formData: savedRecord.form,
+          };
+          setEditingTarget(nextTarget);
+          savePendingEditTarget(nextTarget);
+        }
+      })
+      .catch(() => {
+        setSavePopup((prev) =>
+          prev.token === tokenSnapshot
+            ? { ...prev, isSaving: false, savedRecord: null }
+            : prev
+        );
+      });
   };
 
   return (
@@ -421,6 +471,15 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
           </aside>
         </div>
       </main>
+
+      <AdminSaveSuccessModal
+        popup={savePopup}
+        savedPageHref={savedPageHref}
+        connectPageHref={connectPageHref}
+        isCopied={copiedId === "popup"}
+        onCopy={() => void copyShareUrl(savePopup.token, "popup")}
+        onClose={() => setSavePopup((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 }

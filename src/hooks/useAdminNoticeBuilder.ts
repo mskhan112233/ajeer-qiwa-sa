@@ -529,6 +529,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       shareUrl: relativePath,
       ownerEmail: AUTHORIZED_ADMIN_EMAIL,
       form: { ...formData },
+      storageSource: "local",
       createdAt: nowIso,
       updatedAt: nowIso,
     };

@@ -72,11 +72,13 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
         workerName: cloud.form.workerName || "-",
         state: cloud.status,
         sourceLabel:
-          cloud.storageSource === "drive"
-            ? "Google Drive"
-            : cloud.driveFileId
-              ? "Drive + Firebase"
-              : "Firebase",
+          cloud.storageSource === "local"
+            ? "محلي"
+            : cloud.storageSource === "drive"
+              ? "Google Drive"
+              : cloud.storageSource === "both" || cloud.driveFileId
+                ? "Drive + Firebase"
+                : "Firebase",
         driveEmail: cloud.driveAccountEmail,
         cloudRecord: cloud,
         sortDate: cloud.updatedAt || cloud.createdAt,
