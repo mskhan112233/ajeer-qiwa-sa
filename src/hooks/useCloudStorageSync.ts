@@ -786,6 +786,64 @@ export function useCloudStorageSync() {
           });
         }
       }
+
+      // Also reconcile any cached records missing a Google Drive copy once an active Drive token exists.
+      const hasDriveSession = candidates.some((acc) =>
+        Boolean(loadDriveTokenSession(acc.email))
+      );
+      if (hasDriveSession) {
+        const unsyncedDriveNotices = loadCachedCloudNotices()
+          .filter(
+            (rec) =>
+              !rec.driveFileId && !isPendingDeleted(rec.id, rec.token)
+          )
+          .slice(0, 12);
+        for (const rec of unsyncedDriveNotices) {
+          try {
+            const driveOutcome = await uploadNoticeWithDriveFailover({
+              accounts: candidates,
+              noticeId: rec.id,
+              formData: rec.form,
+              token: rec.token,
+              shareUrl: rec.shareUrl || `/notice-verification/${rec.token}`,
+              preferredAccountEmail: rec.driveAccountEmail || "",
+              canWriteFirestore: Boolean(user),
+              onTokenInvalidated: () => setSessionTokensVersion((v) => v + 1),
+            });
+            if (driveOutcome.driveUpload) {
+              updateDriveAccountsState(driveOutcome.updatedAccounts);
+              const patched: SyncedNoticeRecord = {
+                ...rec,
+                driveFileId: driveOutcome.driveUpload.fileId,
+                driveFolderId: driveOutcome.driveUpload.folderId,
+                driveFileUrl: driveOutcome.driveUpload.fileUrl,
+                driveFileName: driveOutcome.driveUpload.fileName,
+                driveAccountEmail: driveOutcome.uploadedAccountEmail,
+                syncedAt: driveOutcome.driveUpload.syncedAt,
+                storageSource: user ? "both" : "drive",
+              };
+              mergeAndCacheNotices([patched]);
+              if (user) {
+                void saveNoticeToFirestore({
+                  existingNoticeId: rec.id,
+                  formData: rec.form,
+                  token: rec.token,
+                  shareUrl:
+                    rec.shareUrl || `/notice-verification/${rec.token}`,
+                  driveFileId: driveOutcome.driveUpload.fileId,
+                  driveFolderId: driveOutcome.driveUpload.folderId,
+                  driveFileUrl: driveOutcome.driveUpload.fileUrl,
+                  driveFileName: driveOutcome.driveUpload.fileName,
+                  driveAccountEmail: driveOutcome.uploadedAccountEmail,
+                  syncedAt: driveOutcome.driveUpload.syncedAt,
+                }).catch(() => undefined);
+              }
+            }
+          } catch {
+            // Skip cleanly and retry next cycle.
+          }
+        }
+      }
     },
     [mergeAndCacheNotices, updateDriveAccountsState]
   );
@@ -1042,9 +1100,11 @@ export function useCloudStorageSync() {
           isPrimary: account.isPrimary,
         });
 
-        updateDriveAccountsState((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item))
-        );
+        const nextAccountsList = driveAccounts
+          .map((item) => (item.id === updated.id ? updated : item))
+          .sort((a, b) => a.priority - b.priority);
+        updateDriveAccountsState(nextAccountsList);
+        void reconcilePendingQueue(adminUser, nextAccountsList);
 
         setStatus({
           phase: updated.status === "full" ? "warning" : "success",
@@ -1065,7 +1125,9 @@ export function useCloudStorageSync() {
     },
     [
       addBackupDriveAccount,
+      adminUser,
       driveAccounts,
+      reconcilePendingQueue,
       registerOrUpdateDriveAccount,
       updateDriveAccountsState,
     ]
@@ -1166,8 +1228,35 @@ export function useCloudStorageSync() {
       );
       const hasAnyDriveToken = listActiveDriveSessionEntries().length > 0;
 
+      const permitNumber = params.formData.permitNumber.trim() || "permit";
+      const currentList =
+        cloudNotices.length > 0 ? cloudNotices : loadCachedCloudNotices();
+      const matchedByToken = currentList.find(
+        (item) =>
+          item.token === params.token ||
+          (params.existingTarget?.originalToken &&
+            item.token === params.existingTarget.originalToken)
+      );
+      const tokenChangedDuringEdit =
+        Boolean(params.existingTarget?.originalToken) &&
+        params.existingTarget?.originalToken !== params.token;
+      const noticeId = tokenChangedDuringEdit
+        ? buildFirestoreNoticeId(params.token, permitNumber)
+        : params.existingTarget?.cloudNoticeId ||
+          matchedByToken?.id ||
+          buildFirestoreNoticeId(params.token, permitNumber);
+
       if (!currentUser && !hasAnyDriveToken) {
         if (!params.requireInteractiveAuth) {
+          upsertPendingSyncRecord({
+            id: noticeId,
+            formData: params.formData,
+            token: params.token,
+            shareUrl: params.shareUrl,
+            needsFirestore: true,
+            needsDrive: true,
+            updatedAt: new Date().toISOString(),
+          });
           return null;
         }
         const connected = await connectGoogleDrive();
@@ -1196,23 +1285,6 @@ export function useCloudStorageSync() {
         message: "جاري الحفظ المتوازي في Google Drive و Firebase...",
       });
 
-      const permitNumber = params.formData.permitNumber.trim() || "permit";
-      const currentList =
-        cloudNotices.length > 0 ? cloudNotices : loadCachedCloudNotices();
-      const matchedByToken = currentList.find(
-        (item) =>
-          item.token === params.token ||
-          (params.existingTarget?.originalToken &&
-            item.token === params.existingTarget.originalToken)
-      );
-      const tokenChangedDuringEdit =
-        Boolean(params.existingTarget?.originalToken) &&
-        params.existingTarget?.originalToken !== params.token;
-      const noticeId = tokenChangedDuringEdit
-        ? buildFirestoreNoticeId(params.token, permitNumber)
-        : params.existingTarget?.cloudNoticeId ||
-          matchedByToken?.id ||
-          buildFirestoreNoticeId(params.token, permitNumber);
       removePendingDeleteRecord(noticeId);
       const existingRecord =
         currentList.find((item) => item.id === noticeId) ?? matchedByToken;

@@ -38,7 +38,7 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     copyShareUrl,
   } = useAdminNoticeBuilder(initialToken);
 
-  const { syncNoticeToCloud } = useCloudStorageSync();
+  const { syncNoticeToCloud, syncStatus } = useCloudStorageSync();
 
   const savedPageHref = initialToken
     ? `/notice-verification/${initialToken}/next/saved`
@@ -399,9 +399,11 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
 
               {generatedNotice ? (
                 <div className="adminSavedBanner" role="status">
-                  {editingTarget
-                    ? "تم تحديث التصريح وتحديث الرابط وحفظ التعديل بنجاح!"
-                    : "تم إنشاء الرابط وحفظه في السجل بنجاح! يمكنك الآن نسخه أو فتحه مباشرة."}
+                  {syncStatus.phase === "success" && syncStatus.message
+                    ? syncStatus.message
+                    : editingTarget
+                      ? "تم تحديث التصريح وتحديث الرابط وحفظ التعديل بنجاح!"
+                      : "تم إنشاء الرابط وحفظه في السجل بنجاح! يمكنك الآن نسخه أو فتحه مباشرة."}
                 </div>
               ) : null}
             </section>

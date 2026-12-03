@@ -19,7 +19,7 @@ import {
 
 const DRIVE_SESSIONS_STORAGE_KEY = "ajeer_drive_oauth_sessions_v2";
 const DRIVE_LINKER_APP_NAME = "ajeer-drive-linker";
-const DRIVE_TOKEN_TTL_MS = 50 * 60 * 1000;
+const DRIVE_TOKEN_TTL_MS = 55 * 60 * 1000;
 
 let cachedAnalyticsPromise: Promise<Analytics | null> | null = null;
 
