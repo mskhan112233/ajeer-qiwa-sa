@@ -1419,7 +1419,10 @@
     flex-direction: column;
   }
 
-  .adminSavePopup__actions .adminBtn {
+  .adminSavePopup__actions .adminBtn,
+  .adminSavePopup__actions--two > .adminBtn {
+    flex: none;
+    min-width: 0;
     width: 100%;
   }
 }
@@ -1647,6 +1650,7 @@
 }
 
 .adminSavePopup__actions--two > .adminBtn {
-  flex: 1 1 180px;
+  flex: 1 1 auto;
+  min-width: 160px;
   justify-content: center;
 }
