@@ -50,10 +50,8 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
   } = useAdminNoticeBuilder(initialToken);
 
   const {
-    isConnected,
     isLoadingNotices,
     cloudNotices,
-    connectGoogleDrive,
     syncNoticeToCloud,
     deleteCloudNotice,
     quickLoadCloudLinks,
@@ -480,19 +478,11 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
 
       <AdminSavedLinksModal
         isOpen={isSavedModalOpen}
-        isConnected={isConnected}
         isLoading={isLoadingNotices}
         cloudNotices={cloudNotices}
         localLinks={recentLinks}
         copiedId={copiedId}
         onClose={() => setIsSavedModalOpen(false)}
-        onConnectCloud={() =>
-          void connectGoogleDrive().then((res) => {
-            if (res) {
-              void quickLoadCloudLinks();
-            }
-          })
-        }
         onCopyToken={(itemToken, key) => void copyShareUrl(itemToken, key)}
         onEditItem={handleEditSavedItem}
         onDeleteItem={handleDeleteSavedItem}

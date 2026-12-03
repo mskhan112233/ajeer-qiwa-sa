@@ -81,7 +81,7 @@ function readSessionMap(): StoredDriveSessionMap {
   }
 
   try {
-    const raw = window.sessionStorage.getItem(DRIVE_SESSIONS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(DRIVE_SESSIONS_STORAGE_KEY);
     if (!raw) {
       return {};
     }
@@ -122,12 +122,12 @@ function writeSessionMap(map: StoredDriveSessionMap): void {
 
   try {
     if (Object.keys(map).length === 0) {
-      window.sessionStorage.removeItem(DRIVE_SESSIONS_STORAGE_KEY);
+      window.localStorage.removeItem(DRIVE_SESSIONS_STORAGE_KEY);
       return;
     }
-    window.sessionStorage.setItem(DRIVE_SESSIONS_STORAGE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(DRIVE_SESSIONS_STORAGE_KEY, JSON.stringify(map));
   } catch {
-    // Ignore sessionStorage quota or privacy restrictions cleanly.
+    // Ignore localStorage quota or privacy restrictions cleanly.
   }
 }
 

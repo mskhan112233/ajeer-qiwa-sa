@@ -25,13 +25,11 @@ interface CombinedSavedLinkItem {
 
 interface AdminSavedLinksModalProps {
   isOpen: boolean;
-  isConnected: boolean;
   isLoading: boolean;
   cloudNotices: readonly SyncedNoticeRecord[];
   localLinks: readonly AdminRecentLinkItem[];
   copiedId: string | null;
   onClose: () => void;
-  onConnectCloud: () => void;
   onCopyToken: (token: string, key: string) => void;
   onEditItem: (token: string, target: NoticeEditTarget) => void;
   onDeleteItem: (item: {
@@ -46,13 +44,11 @@ interface AdminSavedLinksModalProps {
  */
 export function AdminSavedLinksModal({
   isOpen,
-  isConnected,
   isLoading,
   cloudNotices,
   localLinks,
   copiedId,
   onClose,
-  onConnectCloud,
   onCopyToken,
   onEditItem,
   onDeleteItem,
@@ -229,21 +225,6 @@ export function AdminSavedLinksModal({
         </div>
 
         <div className="adminModalBody">
-          {!isConnected ? (
-            <div className="adminModalCloudBanner">
-              <span>
-                لعرض وتحديث الملفات المحفوظة في Firebase و Google Drive مباشرة:
-              </span>
-              <button
-                type="button"
-                className="adminBtn adminBtn--primary"
-                onClick={onConnectCloud}
-              >
-                ربط وتحميل من Drive و Firebase
-              </button>
-            </div>
-          ) : null}
-
           {items.length === 0 ? (
             <div className="adminModalEmpty">
               {isLoading
