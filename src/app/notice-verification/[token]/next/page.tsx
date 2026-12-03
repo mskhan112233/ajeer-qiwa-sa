@@ -6,6 +6,10 @@ export const metadata: Metadata = {
   title: ADMIN_COPY.pageTitle,
 };
 
+export function generateStaticParams() {
+  return [{ token: "default" }];
+}
+
 interface NoticeVerificationTokenNextPageProps {
   params: Promise<{ token: string }>;
 }

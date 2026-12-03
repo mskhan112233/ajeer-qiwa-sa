@@ -8,16 +8,13 @@ import { AdminRecentLinks } from "@/components/admin/AdminRecentLinks";
 import { AdminStatusSelector } from "@/components/admin/AdminStatusSelector";
 import { ADMIN_COPY, ADMIN_GENDER_SUGGESTIONS } from "@/data/adminData";
 import { useAdminNoticeBuilder } from "@/hooks/useAdminNoticeBuilder";
+import { useRouteToken } from "@/hooks/useRouteToken";
 
 interface AdminPanelPageProps {
   initialToken?: string;
 }
 
-/**
- * Interactive Admin Panel mounted at /next routes for customizing verification page
- * fields, generating shareable notice links, copying URLs, and previewing live changes.
- */
-export function AdminPanelPage({ initialToken }: AdminPanelPageProps) {
+function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
   const {
     formData,
     relativePath,
@@ -360,5 +357,20 @@ export function AdminPanelPage({ initialToken }: AdminPanelPageProps) {
         </div>
       </main>
     </div>
+  );
+}
+
+/**
+ * Interactive Admin Panel mounted at /next routes for customizing verification page
+ * fields, generating shareable notice links, copying URLs, and previewing live changes.
+ */
+export function AdminPanelPage({ initialToken }: AdminPanelPageProps) {
+  const resolvedToken = useRouteToken(initialToken);
+
+  return (
+    <AdminPanelContent
+      key={resolvedToken ?? "default"}
+      initialToken={resolvedToken}
+    />
   );
 }

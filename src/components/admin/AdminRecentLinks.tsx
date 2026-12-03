@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { ADMIN_COPY } from "@/data/adminData";
 import type { AdminRecentLinkItem } from "@/types/verification";
 
@@ -68,12 +67,12 @@ export function AdminRecentLinks({
             </div>
 
             <div className="adminHistoryItem__actions">
-              <Link
+              <a
                 href={`/notice-verification/${item.token}`}
                 className="adminMiniBtn"
               >
                 فتح الرابط
-              </Link>
+              </a>
               <button
                 type="button"
                 className="adminMiniBtn"

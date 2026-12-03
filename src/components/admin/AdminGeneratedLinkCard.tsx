@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { ADMIN_COPY } from "@/data/adminData";
 
 interface AdminGeneratedLinkCardProps {
@@ -47,12 +46,9 @@ export function AdminGeneratedLinkCard({
           {isCopied ? ADMIN_COPY.copiedLinkLabel : ADMIN_COPY.copyLinkLabel}
         </button>
 
-        <Link
-          href={relativePath}
-          className="adminBtn adminBtn--navy"
-        >
+        <a href={relativePath} className="adminBtn adminBtn--navy">
           {ADMIN_COPY.openLinkLabel}
-        </Link>
+        </a>
       </div>
     </section>
   );

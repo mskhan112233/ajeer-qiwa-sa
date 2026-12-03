@@ -1,13 +1,25 @@
 {
-  "apphosting": {
-    "backendId": "ajeer-qiwa-sa",
-    "rootDir": "/",
+  "hosting": {
+    "public": "out",
+    "cleanUrls": true,
+    "trailingSlash": false,
+    "predeploy": [
+      "npm run build"
+    ],
     "ignore": [
-      "node_modules",
-      ".git",
-      "firebase-debug.log",
-      "firebase-debug.*.log",
-      "functions"
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "/notice-verification/*/next",
+        "destination": "/notice-verification/next.html"
+      },
+      {
+        "source": "/notice-verification/**",
+        "destination": "/notice-verification.html"
+      }
     ]
   }
 }
