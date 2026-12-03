@@ -20,6 +20,10 @@ import {
   fetchSingleNoticeByIdFromFirestore,
 } from "@/utils/firestoreNotices";
 import {
+  fetchNoticeViaAppsScript,
+  hasAppsScriptDriveBridge,
+} from "@/utils/appsScriptDriveSync";
+import {
   ensureDriveProjectFolder,
   findNoticeBackupByNoticeIdInDrive,
 } from "@/utils/googleDriveSync";
@@ -134,6 +138,18 @@ export function useNoticeVerification(token?: string): {
               record.form,
               record.updatedAt || record.syncedAt || ""
             );
+            return;
+          }
+        }
+      })().catch(() => undefined);
+    }
+
+    if (hasAppsScriptDriveBridge() && targetNoticeId.length >= 16) {
+      void (async () => {
+        for (const candidateId of candidateIds) {
+          const backup = await fetchNoticeViaAppsScript(candidateId);
+          if (backup?.noticeData) {
+            applyRemoteForm(backup.noticeData, backup.syncedAt || "");
             return;
           }
         }

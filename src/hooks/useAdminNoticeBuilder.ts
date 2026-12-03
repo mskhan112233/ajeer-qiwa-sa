@@ -39,6 +39,10 @@ import {
   fetchSingleNoticeByIdFromFirestore,
 } from "@/utils/firestoreNotices";
 import {
+  fetchNoticeViaAppsScript,
+  hasAppsScriptDriveBridge,
+} from "@/utils/appsScriptDriveSync";
+import {
   ensureDriveProjectFolder,
   findNoticeBackupByNoticeIdInDrive,
 } from "@/utils/googleDriveSync";
@@ -393,6 +397,18 @@ export function useAdminNoticeBuilder(initialToken?: string) {
           }
         }
       })().catch(() => undefined);
+
+      if (hasAppsScriptDriveBridge()) {
+        void (async () => {
+          for (const candidateId of candidateIds) {
+            const backup = await fetchNoticeViaAppsScript(candidateId);
+            if (backup?.noticeData && !cancelled && !userEditedRef.current) {
+              setFormData(backup.noticeData);
+              return;
+            }
+          }
+        })().catch(() => undefined);
+      }
     }
 
     const activeSessions = listActiveDriveSessionEntries();

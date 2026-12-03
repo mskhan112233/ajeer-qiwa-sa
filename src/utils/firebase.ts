@@ -12,6 +12,7 @@ import {
 } from "firebase/auth";
 import { getFirestore, type Firestore } from "firebase/firestore";
 import {
+  APPS_SCRIPT_DRIVE_BRIDGE_URL,
   AUTHORIZED_ADMIN_EMAIL,
   FIREBASE_CONFIG,
   GOOGLE_DRIVE_FILE_SCOPE,
@@ -224,14 +225,19 @@ export async function signInAuthorizedAdminWithDrive(): Promise<{
   }
 
   const credential = GoogleAuthProvider.credentialFromResult(result);
-  const accessToken = credential?.accessToken;
-  if (!accessToken) {
+  const accessToken = credential?.accessToken ?? "";
+  const hasServerDriveBridge = /^https:\/\/script\.google\.com\/macros\/s\//.test(
+    APPS_SCRIPT_DRIVE_BRIDGE_URL.trim()
+  );
+  if (!accessToken && !hasServerDriveBridge) {
     throw new Error(
       "لم يتم استلام رمز صلاحية Google Drive. يرجى الموافقة على صلاحية Drive وإعادة المحاولة."
     );
   }
 
-  saveDriveTokenSession(signedEmail, accessToken);
+  if (accessToken) {
+    saveDriveTokenSession(signedEmail, accessToken);
+  }
   return { user: result.user, accessToken };
 }
 

@@ -72,6 +72,14 @@ import {
   listDriveNoticeBackupsPage,
   upsertNoticeInGoogleDrive,
 } from "@/utils/googleDriveSync";
+import {
+  deleteNoticeViaAppsScript,
+  getAppsScriptDriveStatus,
+  hasAppsScriptDriveBridge,
+  listDrivePageViaAppsScript,
+  restoreBackupDaysViaAppsScript,
+  saveNoticeViaAppsScript,
+} from "@/utils/appsScriptDriveSync";
 import { extractCompactPermitSeed } from "@/utils/noticeToken";
 
 const CLOUD_LOAD_PAGE_SIZE = 12;
@@ -513,6 +521,75 @@ async function uploadNoticeWithDriveFailover(params: {
   };
 }
 
+function applyAppsScriptUploadToOutcome(params: {
+  outcome: DriveFailoverResult;
+  bridgeUpload: {
+    fileId: string;
+    fileName: string;
+    fileUrl: string;
+    folderId: string;
+    folderName: string;
+    folderUrl: string;
+    accountEmail: string;
+    syncedAt: string;
+    storageLimitBytes: number;
+    storageUsageBytes: number;
+  };
+  persistMetadata: boolean;
+}): void {
+  const { outcome, bridgeUpload, persistMetadata } = params;
+  const bridgeFolder: DriveFolderConfig = {
+    folderId: bridgeUpload.folderId,
+    folderName: bridgeUpload.folderName,
+    folderUrl: bridgeUpload.folderUrl,
+    ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+    updatedAt: bridgeUpload.syncedAt,
+  };
+
+  outcome.driveUpload = {
+    fileId: bridgeUpload.fileId,
+    fileName: bridgeUpload.fileName,
+    fileUrl: bridgeUpload.fileUrl,
+    folderId: bridgeUpload.folderId,
+    syncedAt: bridgeUpload.syncedAt,
+  };
+  outcome.uploadedAccountEmail = bridgeUpload.accountEmail;
+  outcome.activeFolder = bridgeFolder;
+
+  const existingIdx = outcome.updatedAccounts.findIndex(
+    (acc) => acc.email.toLowerCase() === bridgeUpload.accountEmail.toLowerCase()
+  );
+  const updatedEntry: DriveAccountEntry = {
+    id: buildDriveAccountId(bridgeUpload.accountEmail),
+    email: bridgeUpload.accountEmail.toLowerCase(),
+    priority:
+      existingIdx >= 0 ? outcome.updatedAccounts[existingIdx].priority : 0,
+    folderId: bridgeUpload.folderId,
+    folderName: bridgeUpload.folderName,
+    folderUrl: bridgeUpload.folderUrl,
+    storageLimitBytes: bridgeUpload.storageLimitBytes,
+    storageUsageBytes: bridgeUpload.storageUsageBytes,
+    status: "active",
+    isPrimary: true,
+    ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+    createdAt:
+      existingIdx >= 0
+        ? outcome.updatedAccounts[existingIdx].createdAt
+        : bridgeUpload.syncedAt,
+    updatedAt: bridgeUpload.syncedAt,
+  };
+
+  outcome.updatedAccounts = [
+    updatedEntry,
+    ...outcome.updatedAccounts.filter((acc) => acc.id !== updatedEntry.id),
+  ].sort((a, b) => a.priority - b.priority);
+
+  if (persistMetadata) {
+    void saveDriveAccountToFirestore(updatedEntry).catch(() => undefined);
+    void saveDriveFolderSettings(bridgeFolder).catch(() => undefined);
+  }
+}
+
 /**
  * Manages primary Firebase administrator auth (`ajeerqiwaksa9102@gmail.com`),
  * multi-account Google Drive pool (`driveAccounts`), live storage quota checks,
@@ -606,9 +683,16 @@ export function useCloudStorageSync() {
   const hasLiveSessionForEmail = useCallback(
     (email: string): boolean => {
       void sessionTokensVersion;
+      if (
+        hasAppsScriptDriveBridge() &&
+        adminUser &&
+        isAuthorizedAdminEmail(email)
+      ) {
+        return true;
+      }
       return Boolean(loadDriveTokenSession(email));
     },
-    [sessionTokensVersion]
+    [adminUser, sessionTokensVersion]
   );
 
   const registerOrUpdateDriveAccount = useCallback(
@@ -710,6 +794,14 @@ export function useCloudStorageSync() {
             } catch {
               // Retry once Drive session is available.
             }
+          } else if (user && hasAppsScriptDriveBridge()) {
+            const deletedViaBridge = await deleteNoticeViaAppsScript(user, {
+              noticeId: delItem.id,
+              driveFileId: delItem.driveFileId,
+            });
+            if (deletedViaBridge) {
+              needsDrive = false;
+            }
           }
         } else {
           needsDrive = false;
@@ -749,6 +841,27 @@ export function useCloudStorageSync() {
             canWriteFirestore: Boolean(user),
             onTokenInvalidated: () => setSessionTokensVersion((v) => v + 1),
           });
+          if (!driveOutcome.driveUpload && user && hasAppsScriptDriveBridge()) {
+            const bridgeUpload = await saveNoticeViaAppsScript(user, {
+              noticeId: item.id,
+              formData: item.formData,
+              token: item.token,
+              shareUrl: item.shareUrl,
+            });
+            if (bridgeUpload) {
+              driveOutcome = {
+                ...driveOutcome,
+                driveUpload: {
+                  fileId: bridgeUpload.fileId,
+                  fileName: bridgeUpload.fileName,
+                  fileUrl: bridgeUpload.fileUrl,
+                  folderId: bridgeUpload.folderId,
+                  syncedAt: bridgeUpload.syncedAt,
+                },
+                uploadedAccountEmail: bridgeUpload.accountEmail,
+              };
+            }
+          }
           if (driveOutcome.driveUpload) {
             needsDrive = false;
             updateDriveAccountsState(driveOutcome.updatedAccounts);
@@ -788,11 +901,11 @@ export function useCloudStorageSync() {
         }
       }
 
-      // Also reconcile any cached records missing a Google Drive copy once an active Drive token exists.
+      // Also reconcile any cached records missing a Google Drive copy once an active Drive token or permanent bridge exists.
       const hasDriveSession = candidates.some((acc) =>
         Boolean(loadDriveTokenSession(acc.email))
       );
-      if (hasDriveSession) {
+      if (hasDriveSession || (user && hasAppsScriptDriveBridge())) {
         const unsyncedDriveNotices = loadCachedCloudNotices()
           .filter(
             (rec) =>
@@ -801,7 +914,7 @@ export function useCloudStorageSync() {
           .slice(0, 12);
         for (const rec of unsyncedDriveNotices) {
           try {
-            const driveOutcome = await uploadNoticeWithDriveFailover({
+            let driveOutcome = await uploadNoticeWithDriveFailover({
               accounts: candidates,
               noticeId: rec.id,
               formData: rec.form,
@@ -811,6 +924,27 @@ export function useCloudStorageSync() {
               canWriteFirestore: Boolean(user),
               onTokenInvalidated: () => setSessionTokensVersion((v) => v + 1),
             });
+            if (!driveOutcome.driveUpload && user && hasAppsScriptDriveBridge()) {
+              const bridgeUpload = await saveNoticeViaAppsScript(user, {
+                noticeId: rec.id,
+                formData: rec.form,
+                token: rec.token,
+                shareUrl: rec.shareUrl || `/notice-verification/${rec.token}`,
+              });
+              if (bridgeUpload) {
+                driveOutcome = {
+                  ...driveOutcome,
+                  driveUpload: {
+                    fileId: bridgeUpload.fileId,
+                    fileName: bridgeUpload.fileName,
+                    fileUrl: bridgeUpload.fileUrl,
+                    folderId: bridgeUpload.folderId,
+                    syncedAt: bridgeUpload.syncedAt,
+                  },
+                  uploadedAccountEmail: bridgeUpload.accountEmail,
+                };
+              }
+            }
             if (driveOutcome.driveUpload) {
               updateDriveAccountsState(driveOutcome.updatedAccounts);
               const patched: SyncedNoticeRecord = {
@@ -909,6 +1043,46 @@ export function useCloudStorageSync() {
           );
         }
 
+        if (hasAppsScriptDriveBridge()) {
+          const bridgeStatus = await getAppsScriptDriveStatus(user);
+          if (bridgeStatus) {
+            const primaryEmail = (
+              user.email ?? AUTHORIZED_ADMIN_EMAIL
+            ).toLowerCase();
+            const existingPrimary = currentAccounts.find(
+              (acc) => acc.email.toLowerCase() === primaryEmail
+            );
+            const savedPrimary = await saveDriveAccountToFirestore({
+              id: buildDriveAccountId(primaryEmail),
+              email: primaryEmail,
+              priority: existingPrimary?.priority ?? 0,
+              folderId: bridgeStatus.folderId,
+              folderName: bridgeStatus.folderName,
+              folderUrl: bridgeStatus.folderUrl,
+              storageLimitBytes: bridgeStatus.storageLimitBytes,
+              storageUsageBytes: bridgeStatus.storageUsageBytes,
+              status: "active",
+              isPrimary: true,
+              ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+              createdAt: existingPrimary?.createdAt,
+            });
+            currentAccounts = [
+              savedPrimary,
+              ...currentAccounts.filter((acc) => acc.id !== savedPrimary.id),
+            ].sort((a, b) => a.priority - b.priority);
+
+            const bridgeFolder: DriveFolderConfig = {
+              folderId: bridgeStatus.folderId,
+              folderName: bridgeStatus.folderName,
+              folderUrl: bridgeStatus.folderUrl,
+              ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+              updatedAt: new Date().toISOString(),
+            };
+            setDriveFolder(bridgeFolder);
+            await saveDriveFolderSettings(bridgeFolder);
+          }
+        }
+
         updateDriveAccountsState(currentAccounts);
         void reconcilePendingQueue(user, currentAccounts);
       } catch {
@@ -925,6 +1099,16 @@ export function useCloudStorageSync() {
 
   useEffect(() => {
     const auth = getFirebaseAuth();
+    let mounted = true;
+    void auth
+      .authStateReady()
+      .catch(() => undefined)
+      .finally(() => {
+        if (mounted) {
+          setIsAuthReady(true);
+        }
+      });
+
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       if (
         !nextUser ||
@@ -963,7 +1147,10 @@ export function useCloudStorageSync() {
       await refreshCloudState(nextUser);
     });
 
-    return () => unsubscribe();
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, [refreshCloudState, updateDriveAccountsState]);
 
   const connectGoogleDrive = useCallback(async () => {
@@ -982,13 +1169,61 @@ export function useCloudStorageSync() {
       ]);
       mergeAndCacheNotices(notices);
 
-      const primaryEntry = await registerOrUpdateDriveAccount({
-        email: user.email ?? AUTHORIZED_ADMIN_EMAIL,
-        accessToken,
-        existingAccounts,
-        forcePriority: 0,
-        isPrimary: true,
-      });
+      let primaryEntry: DriveAccountEntry | null = null;
+      if (hasAppsScriptDriveBridge()) {
+        const bridgeStatus = await getAppsScriptDriveStatus(user);
+        if (bridgeStatus) {
+          const emailLower = (
+            user.email ?? AUTHORIZED_ADMIN_EMAIL
+          ).toLowerCase();
+          const existingPrimary = existingAccounts.find(
+            (acc) => acc.email.toLowerCase() === emailLower
+          );
+          primaryEntry = await saveDriveAccountToFirestore({
+            id: buildDriveAccountId(emailLower),
+            email: emailLower,
+            priority: existingPrimary?.priority ?? 0,
+            folderId: bridgeStatus.folderId,
+            folderName: bridgeStatus.folderName,
+            folderUrl: bridgeStatus.folderUrl,
+            storageLimitBytes: bridgeStatus.storageLimitBytes,
+            storageUsageBytes: bridgeStatus.storageUsageBytes,
+            status: "active",
+            isPrimary: true,
+            ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+            createdAt: existingPrimary?.createdAt,
+          });
+          const bridgeFolder: DriveFolderConfig = {
+            folderId: bridgeStatus.folderId,
+            folderName: bridgeStatus.folderName,
+            folderUrl: bridgeStatus.folderUrl,
+            ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+            updatedAt: new Date().toISOString(),
+          };
+          setDriveFolder(bridgeFolder);
+          await saveDriveFolderSettings(bridgeFolder);
+        }
+      }
+
+      if (!primaryEntry && accessToken) {
+        primaryEntry = await registerOrUpdateDriveAccount({
+          email: user.email ?? AUTHORIZED_ADMIN_EMAIL,
+          accessToken,
+          existingAccounts,
+          forcePriority: 0,
+          isPrimary: true,
+        });
+      }
+
+      if (!primaryEntry) {
+        const noticesList = await fetchNoticesFromFirestore(25).catch(() => []);
+        mergeAndCacheNotices(noticesList);
+        setStatus({
+          phase: "success",
+          message: `تم ربط ${user.email ?? AUTHORIZED_ADMIN_EMAIL} مع Cloud Firestore بنجاح.`,
+        });
+        return { user, accessToken, account: existingAccounts[0] };
+      }
 
       const merged = [
         primaryEntry,
@@ -1298,6 +1533,7 @@ export function useCloudStorageSync() {
       } else if (
         currentUser &&
         params.requireInteractiveAuth &&
+        !hasAppsScriptDriveBridge() &&
         (candidateAccounts.length === 0 || !hasAnyDriveToken)
       ) {
         if (candidateAccounts.length === 0) {
@@ -1368,21 +1604,77 @@ export function useCloudStorageSync() {
       })();
 
       const driveTask = (async (): Promise<DriveFailoverResult> => {
-        const outcome = await uploadNoticeWithDriveFailover({
-          accounts: candidateAccounts,
-          noticeId,
-          formData: params.formData,
-          token: params.token,
-          shareUrl: params.shareUrl,
-          preferredAccountEmail,
-          targetDriveFileId:
-            params.existingTarget?.driveFileId || existingRecord?.driveFileId,
-          targetDriveAccount:
-            params.existingTarget?.driveAccountEmail ||
-            existingRecord?.driveAccountEmail,
-          canWriteFirestore: Boolean(currentUser),
-          onTokenInvalidated: () => setSessionTokensVersion((v) => v + 1),
-        });
+        const sortedEligible = [...candidateAccounts]
+          .filter((acc) => acc.status !== "disabled" && acc.status !== "full")
+          .sort((a, b) => a.priority - b.priority);
+        const topAccount = sortedEligible[0];
+        const shouldPreferAppsScript =
+          Boolean(currentUser) &&
+          hasAppsScriptDriveBridge() &&
+          (!topAccount || isAuthorizedAdminEmail(topAccount.email)) &&
+          (!preferredAccountEmail ||
+            isAuthorizedAdminEmail(preferredAccountEmail));
+
+        const outcome: DriveFailoverResult = {
+          driveUpload: null,
+          uploadedAccountEmail: "",
+          updatedAccounts: [...candidateAccounts],
+          failoverFromEmails: [],
+          skippedReauthEmails: [],
+          lastDriveError: null,
+          activeFolder: null,
+        };
+
+        if (shouldPreferAppsScript && currentUser) {
+          const bridgeUpload = await saveNoticeViaAppsScript(currentUser, {
+            noticeId,
+            formData: params.formData,
+            token: params.token,
+            shareUrl: params.shareUrl,
+          });
+          if (bridgeUpload) {
+            applyAppsScriptUploadToOutcome({
+              outcome,
+              bridgeUpload,
+              persistMetadata: true,
+            });
+          }
+        }
+
+        if (!outcome.driveUpload) {
+          const failoverResult = await uploadNoticeWithDriveFailover({
+            accounts: candidateAccounts,
+            noticeId,
+            formData: params.formData,
+            token: params.token,
+            shareUrl: params.shareUrl,
+            preferredAccountEmail,
+            targetDriveFileId:
+              params.existingTarget?.driveFileId || existingRecord?.driveFileId,
+            targetDriveAccount:
+              params.existingTarget?.driveAccountEmail ||
+              existingRecord?.driveAccountEmail,
+            canWriteFirestore: Boolean(currentUser),
+            onTokenInvalidated: () => setSessionTokensVersion((v) => v + 1),
+          });
+          Object.assign(outcome, failoverResult);
+        }
+
+        if (!outcome.driveUpload && currentUser && hasAppsScriptDriveBridge()) {
+          const bridgeUpload = await saveNoticeViaAppsScript(currentUser, {
+            noticeId,
+            formData: params.formData,
+            token: params.token,
+            shareUrl: params.shareUrl,
+          });
+          if (bridgeUpload) {
+            applyAppsScriptUploadToOutcome({
+              outcome,
+              bridgeUpload,
+              persistMetadata: true,
+            });
+          }
+        }
 
         updateDriveAccountsState(outcome.updatedAccounts);
         if (outcome.activeFolder) {
@@ -1772,11 +2064,32 @@ export function useCloudStorageSync() {
       let firestoreDeleted = false;
 
       const drivePromise = (async () => {
+        if (!record?.driveFileId && !hasAppsScriptDriveBridge()) {
+          return;
+        }
+        const driveEmail = record?.driveAccountEmail || AUTHORIZED_ADMIN_EMAIL;
+        let accToken = loadDriveTokenSession(driveEmail);
+        if (!accToken && currentUser && hasAppsScriptDriveBridge()) {
+          driveDeleted = await deleteNoticeViaAppsScript(currentUser, {
+            noticeId,
+            driveFileId: record?.driveFileId,
+            archiveRecord:
+              record?.form && record?.token
+                ? {
+                    permitNumber: record.permitNumber,
+                    token: record.token,
+                    shareUrl:
+                      record.shareUrl || `/notice-verification/${record.token}`,
+                    syncedAt: record.syncedAt || record.updatedAt,
+                    formData: record.form,
+                  }
+                : undefined,
+          });
+          return;
+        }
         if (!record?.driveFileId) {
           return;
         }
-        const driveEmail = record.driveAccountEmail || AUTHORIZED_ADMIN_EMAIL;
-        let accToken = loadDriveTokenSession(driveEmail);
         if (!accToken && currentUser) {
           try {
             const refreshed = await connectBackupDriveAccountPopup(driveEmail);
@@ -1975,7 +2288,42 @@ export function useCloudStorageSync() {
         Boolean(loadDriveTokenSession(acc.email))
       );
       if (activeCandidates.length === 0) {
-        return [];
+        if (currentUser && hasAppsScriptDriveBridge()) {
+          let offset = 0;
+          let hasMore = true;
+          while (hasMore && quickLoadRunIdRef.current === runId) {
+            const page = await listDrivePageViaAppsScript(
+              currentUser,
+              offset,
+              CLOUD_LOAD_PAGE_SIZE
+            );
+            if (!page || quickLoadRunIdRef.current !== runId) {
+              break;
+            }
+            const mapped = page.items
+              .map((entry) =>
+                mapDriveBackupToNoticeRecord({
+                  backup: entry.backup,
+                  fileId: entry.fileId,
+                  fileName: entry.fileName,
+                  fileUrl: entry.fileUrl,
+                  folderId: entry.folderId,
+                  fallbackEmail: AUTHORIZED_ADMIN_EMAIL,
+                  storageSource: "both",
+                })
+              )
+              .filter((rec): rec is SyncedNoticeRecord => rec !== null)
+              .filter((rec) => !isPendingDeleted(rec.id, rec.token));
+            if (mapped.length > 0) {
+              collectedDrive.push(...mapped);
+              mergeAndCacheNotices(mapped);
+              clearLoadingOnce();
+            }
+            offset += CLOUD_LOAD_PAGE_SIZE;
+            hasMore = page.hasMore;
+          }
+        }
+        return collectedDrive;
       }
 
       await Promise.allSettled(
@@ -2094,6 +2442,63 @@ export function useCloudStorageSync() {
       ).filter((acc) => Boolean(loadDriveTokenSession(acc.email)));
 
       const localArchiveItems = loadLocalBackupArchive();
+      if (
+        candidates.length === 0 &&
+        currentUser &&
+        hasAppsScriptDriveBridge()
+      ) {
+        setBackupRestoreStatus({
+          isRestoring: true,
+          phase: "syncing",
+          message: `جاري استرجاع النسخة الاحتياطية لآخر ${days} يوم عبر خادم Google Drive...`,
+          restoredCount: 0,
+        });
+        const bridgeRes = await restoreBackupDaysViaAppsScript(currentUser, days);
+        if (bridgeRes) {
+          const restoredFromBridge: SyncedNoticeRecord[] = [];
+          for (const item of bridgeRes.restored) {
+            const mapped = mapDriveBackupToNoticeRecord({
+              backup: item.backup,
+              fileId: item.fileId,
+              fileName: item.fileName,
+              fileUrl: item.fileUrl,
+              folderId: item.folderId,
+              fallbackEmail: AUTHORIZED_ADMIN_EMAIL,
+              storageSource: "both",
+            });
+            if (!mapped) {
+              continue;
+            }
+            removePendingDeleteRecord(mapped.id);
+            const savedFirestore = await saveNoticeToFirestore({
+              existingNoticeId: mapped.id,
+              formData: mapped.form,
+              token: mapped.token,
+              shareUrl: mapped.shareUrl,
+              driveFileId: mapped.driveFileId,
+              driveFolderId: mapped.driveFolderId,
+              driveFileUrl: mapped.driveFileUrl,
+              driveFileName: mapped.driveFileName,
+              driveAccountEmail: mapped.driveAccountEmail,
+              syncedAt: mapped.syncedAt,
+            })
+              .then((saved): SyncedNoticeRecord => ({ ...saved, storageSource: "both" }))
+              .catch(() => mapped);
+            restoredFromBridge.push(savedFirestore);
+          }
+          if (restoredFromBridge.length > 0) {
+            mergeAndCacheNotices(restoredFromBridge);
+          }
+          setBackupRestoreStatus({
+            isRestoring: false,
+            phase: "success",
+            message: `تم استرجاع (${restoredFromBridge.length}) تصريح من النسخة الاحتياطية لآخر ${days} يوم وإعادتها إلى Firebase و Google Drive بنجاح.`,
+            restoredCount: restoredFromBridge.length,
+          });
+          return restoredFromBridge.length;
+        }
+      }
+
       if (candidates.length === 0 && localArchiveItems.length === 0) {
         if (!currentUser) {
           const connected = await connectGoogleDrive();
@@ -2464,7 +2869,8 @@ export function useCloudStorageSync() {
     isLoadingNotices,
     isConnected: Boolean(adminUser),
     hasActiveDriveAccount: Boolean(
-      activeAccount && hasLiveSessionForEmail(activeAccount.email)
+      (hasAppsScriptDriveBridge() && adminUser) ||
+        (activeAccount && hasLiveSessionForEmail(activeAccount.email))
     ),
     adminEmail: adminUser?.email ?? null,
     driveFolder,
