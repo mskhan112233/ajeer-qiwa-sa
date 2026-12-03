@@ -46,15 +46,18 @@ export function useNoticeVerification(token?: string): {
 } {
   const effectiveToken = token?.trim() || DEFAULT_VERIFICATION_TOKEN;
   const tokenPreview = parseNoticeToken(effectiveToken);
-  const fallbackContent = buildVerificationContentFromToken(tokenPreview);
+  const shouldRaceCloudProviders =
+    !tokenPreview.isDefaultToken && Boolean(tokenPreview.isJwtFormat);
+  const fallbackContent = buildVerificationContentFromToken(
+    tokenPreview,
+    shouldRaceCloudProviders && !tokenPreview.overrides
+  );
   const [liveFormOverride, setLiveFormOverride] =
     useState<LiveFormOverride | null>(null);
 
-  const shouldRaceCloudProviders =
-    !tokenPreview.isDefaultToken && Boolean(tokenPreview.isJwtFormat);
   const permitHint =
-    tokenPreview.overrides?.permitNumber?.trim() ||
     tokenPreview.id?.trim() ||
+    tokenPreview.overrides?.permitNumber?.trim() ||
     "permit";
   const targetNoticeId =
     tokenPreview.nid || buildFirestoreNoticeId(effectiveToken, permitHint);

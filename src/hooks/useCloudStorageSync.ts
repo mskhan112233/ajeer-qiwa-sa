@@ -1136,10 +1136,14 @@ export function useCloudStorageSync() {
           (params.existingTarget?.originalToken &&
             item.token === params.existingTarget.originalToken)
       );
-      const noticeId =
-        params.existingTarget?.cloudNoticeId ||
-        matchedByToken?.id ||
-        buildFirestoreNoticeId(params.token, permitNumber);
+      const tokenChangedDuringEdit =
+        Boolean(params.existingTarget?.originalToken) &&
+        params.existingTarget?.originalToken !== params.token;
+      const noticeId = tokenChangedDuringEdit
+        ? buildFirestoreNoticeId(params.token, permitNumber)
+        : params.existingTarget?.cloudNoticeId ||
+          matchedByToken?.id ||
+          buildFirestoreNoticeId(params.token, permitNumber);
       const existingRecord =
         currentList.find((item) => item.id === noticeId) ?? matchedByToken;
 
@@ -1272,6 +1276,25 @@ export function useCloudStorageSync() {
 
         mergeAndCacheNotices([patchedRecord]);
         removePendingSyncRecord(noticeId);
+
+        if (
+          tokenChangedDuringEdit &&
+          params.existingTarget?.cloudNoticeId &&
+          params.existingTarget.cloudNoticeId !== noticeId
+        ) {
+          removeCachedCloudNotice(
+            params.existingTarget.cloudNoticeId,
+            params.existingTarget.originalToken
+          );
+          setCloudNotices((prev) =>
+            prev.filter(
+              (item) => item.id !== params.existingTarget?.cloudNoticeId
+            )
+          );
+          void deleteNoticeFromFirestore(
+            params.existingTarget.cloudNoticeId
+          ).catch(() => undefined);
+        }
 
         const baseSuccess =
           driveOutcome && driveOutcome.failoverFromEmails.length > 0

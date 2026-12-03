@@ -62,6 +62,7 @@ export interface DecodedNoticeTokenPreview {
   isJwtFormat: boolean;
   isDefaultToken?: boolean;
   nid?: string;
+  iat?: number;
   service?: string;
   id?: string;
   status?: string;
@@ -145,4 +146,5 @@ export interface NoticeEditTarget {
   driveAccountEmail?: string;
   localItemId?: string;
   originalToken?: string;
+  formData?: AdminNoticeFormData;
 }

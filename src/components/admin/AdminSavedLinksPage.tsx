@@ -146,6 +146,7 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
     driveAccountEmail: item.cloudRecord?.driveAccountEmail,
     localItemId: item.localItem?.id,
     originalToken: item.token,
+    formData: item.cloudRecord?.form,
   });
 
   const handleDelete = async (item: CombinedSavedLinkItem) => {

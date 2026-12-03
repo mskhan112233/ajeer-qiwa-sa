@@ -92,7 +92,8 @@ export function buildFirestoreNoticeId(
     h2 = Math.imul(h2, 0x85ebca6b);
   }
   const hexHash = `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
-  const slug = permitNumber
+  const normalizedPermit = permitNumber.replace(/^TQ/i, "").trim();
+  const slug = normalizedPermit
     .replace(/[^a-zA-Z0-9_-]/g, "")
     .slice(0, 32);
   const prefix = slug || "notice";

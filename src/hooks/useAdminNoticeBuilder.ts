@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -13,15 +14,36 @@ import {
   INVALID_PRESET_TEXT,
   VALID_PRESET_TEXT,
 } from "@/data/adminData";
+import { AUTHORIZED_ADMIN_EMAIL } from "@/data/firebaseConfig";
 import type {
   AdminNoticeFormData,
   AdminRecentLinkItem,
   NoticeEditTarget,
+  SyncedNoticeRecord,
   VerificationResultState,
 } from "@/types/verification";
 import {
+  loadCachedCloudNotices,
+  loadCachedDriveAccounts,
+  removeCachedCloudNotice,
+  saveCachedCloudNotices,
+} from "@/utils/cloudCache";
+import {
+  getFirebaseAuth,
+  listActiveDriveSessionEntries,
+} from "@/utils/firebase";
+import {
+  buildFirestoreNoticeId,
+  fetchSingleNoticeByIdFromFirestore,
+} from "@/utils/firestoreNotices";
+import {
+  ensureDriveProjectFolder,
+  findNoticeBackupByNoticeIdInDrive,
+} from "@/utils/googleDriveSync";
+import {
   encodeAdminNoticeToken,
   noticeTokenToFormData,
+  parseNoticeToken,
 } from "@/utils/noticeToken";
 import { buildVerificationContentFromForm } from "@/utils/verificationBuilder";
 
@@ -168,8 +190,42 @@ function getServerOriginSnapshot(): string {
   return "";
 }
 
+const DEFAULT_SESSION_IAT = 1791794057;
+const iatListeners = new Set<() => void>();
+let currentClientSessionIat: number | null = null;
+
 function subscribeNoop(): () => void {
   return () => {};
+}
+
+function subscribeIat(callback: () => void): () => void {
+  iatListeners.add(callback);
+  return () => {
+    iatListeners.delete(callback);
+  };
+}
+
+function getClientSessionIatSnapshot(): number {
+  if (typeof window === "undefined") {
+    return DEFAULT_SESSION_IAT;
+  }
+  if (currentClientSessionIat === null) {
+    currentClientSessionIat = Math.floor(Date.now() / 1000);
+  }
+  return currentClientSessionIat;
+}
+
+function getServerSessionIatSnapshot(): number {
+  return DEFAULT_SESSION_IAT;
+}
+
+function bumpClientSessionIat(): void {
+  const nowSec = Math.floor(Date.now() / 1000);
+  currentClientSessionIat =
+    currentClientSessionIat === null
+      ? nowSec
+      : Math.max(currentClientSessionIat + 1, nowSec);
+  iatListeners.forEach((listener) => listener());
 }
 
 async function copyTextSafely(value: string): Promise<boolean> {
@@ -214,13 +270,20 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [generatedNotice, setGeneratedNotice] = useState<boolean>(false);
   const [editingTarget, setEditingTarget] = useState<NoticeEditTarget | null>(
-    () => readPendingEditTarget(initialToken)
+    null
   );
+  const userEditedRef = useRef<boolean>(false);
+  const hasSavedNewDraftRef = useRef<boolean>(false);
 
   const origin = useSyncExternalStore(
     subscribeNoop,
     getClientOriginSnapshot,
     getServerOriginSnapshot
+  );
+  const sessionIat = useSyncExternalStore(
+    subscribeIat,
+    getClientSessionIatSnapshot,
+    getServerSessionIatSnapshot
   );
   const recentLinks = useSyncExternalStore(
     subscribeHistory,
@@ -228,9 +291,21 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     getServerHistorySnapshot
   );
 
+  const initialDecoded = useMemo(
+    () => (initialToken ? parseNoticeToken(initialToken) : null),
+    [initialToken]
+  );
+
+  const editingTargetIat = editingTarget?.originalToken
+    ? parseNoticeToken(editingTarget.originalToken).iat
+    : undefined;
+  const activeIat = editingTarget
+    ? (editingTargetIat ?? initialDecoded?.iat ?? sessionIat)
+    : (initialDecoded?.iat ?? sessionIat);
+
   const token = useMemo(
-    () => encodeAdminNoticeToken(formData, editingTarget?.cloudNoticeId),
-    [editingTarget?.cloudNoticeId, formData]
+    () => encodeAdminNoticeToken(formData, activeIat),
+    [activeIat, formData]
   );
   const relativePath = `/notice-verification/${token}`;
   const fullShareUrl = origin ? `${origin}${relativePath}` : relativePath;
@@ -239,6 +314,105 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     () => buildVerificationContentFromForm(formData),
     [formData]
   );
+
+  useEffect(() => {
+    if (!initialToken) {
+      return;
+    }
+
+    let cancelled = false;
+    userEditedRef.current = false;
+
+    const decoded = parseNoticeToken(initialToken);
+    if (!decoded.isJwtFormat || decoded.isDefaultToken) {
+      return;
+    }
+
+    const pendingTarget = readPendingEditTarget(initialToken);
+    if (pendingTarget) {
+      void Promise.resolve(pendingTarget).then((target) => {
+        if (!cancelled) {
+          setEditingTarget(target);
+          if (target.formData && !userEditedRef.current) {
+            setFormData(target.formData);
+          }
+        }
+      });
+      if (pendingTarget.formData) {
+        return () => {
+          cancelled = true;
+        };
+      }
+    }
+
+    const permitHint =
+      decoded.id?.trim() || decoded.overrides?.permitNumber?.trim() || "permit";
+    const targetNoticeId =
+      decoded.nid || buildFirestoreNoticeId(initialToken, permitHint);
+
+    const cached = loadCachedCloudNotices().find(
+      (item) => item.id === targetNoticeId || item.token === initialToken
+    );
+    if (cached?.form) {
+      void Promise.resolve(cached.form).then((cachedForm) => {
+        if (!cancelled && !userEditedRef.current) {
+          setFormData(cachedForm);
+        }
+      });
+    }
+
+    const hasFirebaseSession = (() => {
+      try {
+        return Boolean(getFirebaseAuth().currentUser);
+      } catch {
+        return false;
+      }
+    })();
+
+    if (targetNoticeId.length >= 16 || hasFirebaseSession) {
+      void fetchSingleNoticeByIdFromFirestore(targetNoticeId)
+        .then((record) => {
+          if (!cancelled && !userEditedRef.current && record?.form) {
+            setFormData(record.form);
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    const activeSessions = listActiveDriveSessionEntries();
+    if (activeSessions.length > 0) {
+      const cachedAccounts = loadCachedDriveAccounts();
+      for (const session of activeSessions) {
+        void (async () => {
+          const cachedAccount = cachedAccounts.find(
+            (acc) => acc.email.toLowerCase() === session.email.toLowerCase()
+          );
+          const folderId = cachedAccount?.folderId
+            ? cachedAccount.folderId
+            : (
+                await ensureDriveProjectFolder(
+                  session.accessToken,
+                  undefined,
+                  session.email
+                )
+              ).folderId;
+
+          const backup = await findNoticeBackupByNoticeIdInDrive(
+            session.accessToken,
+            folderId,
+            targetNoticeId
+          );
+          if (!cancelled && !userEditedRef.current && backup?.noticeData) {
+            setFormData(backup.noticeData);
+          }
+        })().catch(() => undefined);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialToken]);
 
   useEffect(() => {
     if (!copiedId) {
@@ -263,48 +437,71 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       field: K,
       value: AdminNoticeFormData[K]
     ) => {
+      userEditedRef.current = true;
+      if (!editingTarget && hasSavedNewDraftRef.current) {
+        hasSavedNewDraftRef.current = false;
+        bumpClientSessionIat();
+      }
       setFormData((prev) => ({
         ...prev,
         [field]: value,
       }));
     },
-    []
+    [editingTarget]
   );
 
-  const switchStatus = useCallback((nextState: VerificationResultState) => {
-    setFormData((prev) => {
-      const preset =
-        nextState === "valid" ? VALID_PRESET_TEXT : INVALID_PRESET_TEXT;
-      return {
-        ...prev,
-        state: nextState,
-        resultText: preset.resultText,
-        resultSubtext: preset.resultSubtext,
-        copyLinePrimary: preset.copyLinePrimary,
-        copyLineSecondary: preset.copyLineSecondary,
-      };
-    });
-  }, []);
+  const switchStatus = useCallback(
+    (nextState: VerificationResultState) => {
+      userEditedRef.current = true;
+      if (!editingTarget && hasSavedNewDraftRef.current) {
+        hasSavedNewDraftRef.current = false;
+        bumpClientSessionIat();
+      }
+      setFormData((prev) => {
+        const preset =
+          nextState === "valid" ? VALID_PRESET_TEXT : INVALID_PRESET_TEXT;
+        return {
+          ...prev,
+          state: nextState,
+          resultText: preset.resultText,
+          resultSubtext: preset.resultSubtext,
+          copyLinePrimary: preset.copyLinePrimary,
+          copyLineSecondary: preset.copyLineSecondary,
+        };
+      });
+    },
+    [editingTarget]
+  );
 
   const resetDefaults = useCallback(() => {
+    userEditedRef.current = false;
+    hasSavedNewDraftRef.current = false;
+    bumpClientSessionIat();
     setFormData({ ...DEFAULT_ADMIN_FORM_DATA });
     setEditingTarget(null);
     clearPendingEditTarget();
   }, []);
 
   const clearEditingTarget = useCallback(() => {
+    userEditedRef.current = false;
+    hasSavedNewDraftRef.current = false;
+    bumpClientSessionIat();
     setEditingTarget(null);
     clearPendingEditTarget();
   }, []);
 
   const saveCurrentToHistory = useCallback(() => {
+    const permitNumber = formData.permitNumber.trim() || "-";
+    const noticeId = buildFirestoreNoticeId(token, permitNumber);
+    const nowIso = new Date().toISOString();
+
     const nextItem: AdminRecentLinkItem = {
-      id: editingTarget?.localItemId ?? `${Date.now()}`,
+      id: editingTarget?.localItemId ?? noticeId,
       token,
-      permitNumber: formData.permitNumber || "-",
+      permitNumber,
       workerName: formData.workerName || "-",
       state: formData.state,
-      createdAtIso: new Date().toISOString(),
+      createdAtIso: nowIso,
     };
 
     const deduped = recentLinks.filter(
@@ -314,14 +511,35 @@ export function useAdminNoticeBuilder(initialToken?: string) {
         item.token !== editingTarget?.originalToken
     );
     saveRecentLinks([nextItem, ...deduped].slice(0, 12));
+
+    const existingCached = loadCachedCloudNotices().filter(
+      (item) =>
+        item.id !== noticeId &&
+        item.token !== token &&
+        item.token !== editingTarget?.originalToken
+    );
+    const localMirrorRecord: SyncedNoticeRecord = {
+      id: noticeId,
+      status: formData.state,
+      permitNumber,
+      token,
+      shareUrl: relativePath,
+      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      form: { ...formData },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    saveCachedCloudNotices([localMirrorRecord, ...existingCached].slice(0, 60));
+
+    if (!editingTarget) {
+      hasSavedNewDraftRef.current = true;
+    }
     setGeneratedNotice(true);
   }, [
-    editingTarget?.localItemId,
-    editingTarget?.originalToken,
-    formData.permitNumber,
-    formData.state,
-    formData.workerName,
+    editingTarget,
+    formData,
     recentLinks,
+    relativePath,
     token,
   ]);
 
@@ -353,6 +571,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
             item.id !== id && (!targetToken || item.token !== targetToken)
         )
       );
+      removeCachedCloudNotice(id, targetToken);
       if (
         editingTarget &&
         (editingTarget.localItemId === id ||

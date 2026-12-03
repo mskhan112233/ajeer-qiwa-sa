@@ -97,7 +97,8 @@ export function buildVerificationContentFromForm(
  * Resolves VerificationNoticeContent for a decoded token without changing default output.
  */
 export function buildVerificationContentFromToken(
-  tokenPreview: DecodedNoticeTokenPreview
+  tokenPreview: DecodedNoticeTokenPreview,
+  maskUnresolvedDetails = false
 ): VerificationNoticeContent {
   if (tokenPreview.isDefaultToken) {
     return VALID_VERIFICATION_CONTENT;
@@ -129,22 +130,35 @@ export function buildVerificationContentFromToken(
     VALID_VERIFICATION_CONTENT.tables[0].rows[1][1].value;
 
   const tables = VALID_VERIFICATION_CONTENT.tables.map((section) => {
-    if (section.id !== "permit-data") {
+    if (section.id === "permit-data") {
+      return {
+        ...section,
+        rows: [
+          [
+            { label: section.rows[0][0].label, value: permitNumber },
+            section.rows[0][1],
+          ],
+          [
+            { label: section.rows[1][0].label, value: startDate },
+            { label: section.rows[1][1].label, value: endDate },
+          ],
+        ] as const,
+      };
+    }
+
+    if (!maskUnresolvedDetails) {
       return section;
     }
 
     return {
       ...section,
-      rows: [
-        [
-          { label: section.rows[0][0].label, value: permitNumber },
-          section.rows[0][1],
-        ],
-        [
-          { label: section.rows[1][0].label, value: startDate },
-          { label: section.rows[1][1].label, value: endDate },
-        ],
-      ] as const,
+      rows: section.rows.map(
+        (pair) =>
+          [
+            { label: pair[0].label, value: "-" },
+            { label: pair[1].label, value: "-" },
+          ] as const
+      ),
     };
   });
 
