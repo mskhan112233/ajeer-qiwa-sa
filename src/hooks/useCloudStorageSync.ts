@@ -77,8 +77,11 @@ import {
   getAppsScriptDriveStatus,
   hasAppsScriptDriveBridge,
   listDrivePageViaAppsScript,
+  listTursoPageViaAppsScript,
   restoreBackupDaysViaAppsScript,
+  saveNoticeToTursoViaAppsScript,
   saveNoticeViaAppsScript,
+  syncBatchToTursoViaAppsScript,
 } from "@/utils/appsScriptDriveSync";
 import { extractCompactPermitSeed } from "@/utils/noticeToken";
 
@@ -227,7 +230,7 @@ function mapDriveBackupToNoticeRecord(params: {
   fileUrl: string;
   folderId: string;
   fallbackEmail: string;
-  storageSource: "both" | "drive";
+  storageSource: "both" | "drive" | "firebase";
 }): SyncedNoticeRecord | null {
   const { backup, fileId, fileName, fileUrl, folderId, fallbackEmail } = params;
   if (!backup?.token || !backup.noticeData) {
@@ -1628,6 +1631,8 @@ export function useCloudStorageSync() {
           activeFolder: null,
         };
 
+        let syncedTursoViaSave = false;
+
         if (shouldPreferAppsScript && currentUser) {
           const bridgeUpload = await saveNoticeViaAppsScript(currentUser, {
             noticeId,
@@ -1636,6 +1641,7 @@ export function useCloudStorageSync() {
             shareUrl: params.shareUrl,
           });
           if (bridgeUpload) {
+            syncedTursoViaSave = true;
             applyAppsScriptUploadToOutcome({
               outcome,
               bridgeUpload,
@@ -1671,12 +1677,32 @@ export function useCloudStorageSync() {
             shareUrl: params.shareUrl,
           });
           if (bridgeUpload) {
+            syncedTursoViaSave = true;
             applyAppsScriptUploadToOutcome({
               outcome,
               bridgeUpload,
               persistMetadata: true,
             });
           }
+        }
+
+        if (
+          !syncedTursoViaSave &&
+          currentUser &&
+          hasAppsScriptDriveBridge()
+        ) {
+          void saveNoticeToTursoViaAppsScript(currentUser, {
+            noticeId,
+            formData: params.formData,
+            token: params.token,
+            shareUrl: params.shareUrl,
+            driveFileId: outcome.driveUpload?.fileId || "",
+            driveFolderId: outcome.driveUpload?.folderId || "",
+            driveFileUrl: outcome.driveUpload?.fileUrl || "",
+            driveFileName: outcome.driveUpload?.fileName || "",
+            driveAccountEmail: outcome.uploadedAccountEmail || "",
+            syncedAt: outcome.driveUpload?.syncedAt || "",
+          }).catch(() => undefined);
         }
 
         updateDriveAccountsState(outcome.updatedAccounts);
@@ -2105,6 +2131,11 @@ export function useCloudStorageSync() {
         if (accToken) {
           await deleteNoticeInGoogleDrive(accToken, record.driveFileId);
           driveDeleted = true;
+          if (currentUser && hasAppsScriptDriveBridge()) {
+            void deleteNoticeViaAppsScript(currentUser, { noticeId }).catch(
+              () => undefined
+            );
+          }
         }
       })();
 
@@ -2371,11 +2402,58 @@ export function useCloudStorageSync() {
       return collectedDrive;
     };
 
+    const collectedTurso: SyncedNoticeRecord[] = [];
+    const streamTursoPages = async (): Promise<SyncedNoticeRecord[]> => {
+      if (!currentUser || !hasAppsScriptDriveBridge()) {
+        return [];
+      }
+      try {
+        let offset = 0;
+        let hasMore = true;
+        while (hasMore && quickLoadRunIdRef.current === runId) {
+          const page = await listTursoPageViaAppsScript(
+            currentUser,
+            offset,
+            CLOUD_LOAD_PAGE_SIZE
+          );
+          if (!page || quickLoadRunIdRef.current !== runId) {
+            break;
+          }
+          const mapped = page.items
+            .map((entry) =>
+              mapDriveBackupToNoticeRecord({
+                backup: entry,
+                fileId: entry.driveFileId || "",
+                fileName: entry.driveFileName || "",
+                fileUrl: entry.driveFileUrl || "",
+                folderId: entry.driveFolderId || "",
+                fallbackEmail: AUTHORIZED_ADMIN_EMAIL,
+                storageSource: entry.driveFileId ? "both" : "firebase",
+              })
+            )
+            .filter((rec): rec is SyncedNoticeRecord => rec !== null)
+            .filter((rec) => !isPendingDeleted(rec.id, rec.token));
+          if (mapped.length > 0) {
+            collectedTurso.push(...mapped);
+            mergeAndCacheNotices(mapped);
+            clearLoadingOnce();
+          }
+          offset += CLOUD_LOAD_PAGE_SIZE;
+          hasMore = page.hasMore;
+        }
+        return collectedTurso;
+      } catch {
+        return collectedTurso;
+      }
+    };
+
     try {
-      const [firestoreSettled, driveSettled] = await Promise.allSettled([
-        streamFirestorePages(),
-        streamDrivePages(),
-      ]);
+      const [firestoreSettled, driveSettled, tursoSettled] =
+        await Promise.allSettled([
+          streamFirestorePages(),
+          streamDrivePages(),
+          streamTursoPages(),
+        ]);
 
       if (quickLoadRunIdRef.current !== runId) {
         return initialCached;
@@ -2385,6 +2463,21 @@ export function useCloudStorageSync() {
         firestoreSettled.status === "fulfilled" ? firestoreSettled.value : [];
       const driveRecords =
         driveSettled.status === "fulfilled" ? driveSettled.value : [];
+      const tursoRecords =
+        tursoSettled.status === "fulfilled" ? tursoSettled.value : [];
+
+      if (currentUser && hasAppsScriptDriveBridge()) {
+        const mergedCloud = mergeNoticeLists(firestoreRecords, driveRecords);
+        const knownTursoIds = new Set(tursoRecords.map((item) => item.id));
+        const missingInTurso = mergedCloud.filter(
+          (rec) => !isPendingDeleted(rec.id, rec.token) && !knownTursoIds.has(rec.id)
+        );
+        if (missingInTurso.length > 0) {
+          void syncBatchToTursoViaAppsScript(currentUser, missingInTurso).catch(
+            () => undefined
+          );
+        }
+      }
 
       if (currentUser && driveRecords.length > 0) {
         const knownTokens = new Set(firestoreRecords.map((item) => item.token));
@@ -2421,8 +2514,11 @@ export function useCloudStorageSync() {
       }
 
       return mergeNoticeLists(
-        mergeNoticeLists(initialCached, firestoreRecords),
-        driveRecords
+        mergeNoticeLists(
+          mergeNoticeLists(initialCached, firestoreRecords),
+          driveRecords
+        ),
+        tursoRecords
       ).filter((item) => !isPendingDeleted(item.id, item.token));
     } finally {
       clearLoadingOnce();

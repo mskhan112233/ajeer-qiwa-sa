@@ -20,6 +20,7 @@ import {
   fetchSingleNoticeByIdFromFirestore,
 } from "@/utils/firestoreNotices";
 import {
+  fetchNoticeFromTursoViaAppsScript,
   fetchNoticeViaAppsScript,
   hasAppsScriptDriveBridge,
 } from "@/utils/appsScriptDriveSync";
@@ -145,6 +146,20 @@ export function useNoticeVerification(token?: string): {
     }
 
     if (hasAppsScriptDriveBridge() && targetNoticeId.length >= 16) {
+      void (async () => {
+        for (const candidateId of candidateIds) {
+          const tursoRecord =
+            await fetchNoticeFromTursoViaAppsScript(candidateId);
+          if (tursoRecord?.noticeData) {
+            applyRemoteForm(
+              tursoRecord.noticeData,
+              tursoRecord.updatedAt || tursoRecord.syncedAt || ""
+            );
+            return;
+          }
+        }
+      })().catch(() => undefined);
+
       void (async () => {
         for (const candidateId of candidateIds) {
           const backup = await fetchNoticeViaAppsScript(candidateId);

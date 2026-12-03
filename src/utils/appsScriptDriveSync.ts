@@ -4,7 +4,10 @@ import {
   AUTHORIZED_ADMIN_EMAIL,
   GOOGLE_DRIVE_FOLDER_NAME,
 } from "@/data/firebaseConfig";
-import type { AdminNoticeFormData } from "@/types/verification";
+import type {
+  AdminNoticeFormData,
+  SyncedNoticeRecord,
+} from "@/types/verification";
 import type { CachedDriveBackupPayload } from "@/utils/cloudCache";
 
 export interface AppsScriptStatusResponse {
@@ -81,6 +84,40 @@ export async function fetchNoticeViaAppsScript(
     const baseUrl = getAppsScriptBridgeUrl();
     const res = await fetch(
       `${baseUrl}?action=get&noticeId=${encodeURIComponent(noticeId.trim())}`,
+      { method: "GET" }
+    );
+    if (!res.ok) {
+      return null;
+    }
+    const json = (await res.json()) as {
+      ok?: boolean;
+      found?: boolean;
+      payload?: CachedDriveBackupPayload;
+    };
+    if (!json.ok || !json.found || !json.payload?.noticeData) {
+      return null;
+    }
+    return json.payload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Publicly fetches a single notice row from Turso DB via the server-side Apps Script bridge
+ * using its deterministic `>= 16`-character `noticeId` (avoiding slow Drive folder scans).
+ */
+export async function fetchNoticeFromTursoViaAppsScript(
+  noticeId: string
+): Promise<CachedDriveBackupPayload | null> {
+  if (!hasAppsScriptDriveBridge() || noticeId.trim().length < 16) {
+    return null;
+  }
+
+  try {
+    const baseUrl = getAppsScriptBridgeUrl();
+    const res = await fetch(
+      `${baseUrl}?action=tursoGet&noticeId=${encodeURIComponent(noticeId.trim())}`,
       { method: "GET" }
     );
     if (!res.ok) {
@@ -276,5 +313,100 @@ export async function restoreBackupDaysViaAppsScript(
   return {
     ok: true,
     restored: res.restored,
+  };
+}
+
+/**
+ * Saves or updates a single notice record in Turso DB via the authenticated Apps Script bridge.
+ */
+export async function saveNoticeToTursoViaAppsScript(
+  user: User,
+  params: {
+    noticeId: string;
+    formData: AdminNoticeFormData;
+    token: string;
+    shareUrl: string;
+    driveFileId?: string;
+    driveFolderId?: string;
+    driveFileUrl?: string;
+    driveFileName?: string;
+    driveAccountEmail?: string;
+    syncedAt?: string;
+  }
+): Promise<boolean> {
+  const res = await callAppsScriptAdmin<{ ok?: boolean }>(user, {
+    action: "tursoSave",
+    ...params,
+  });
+  return Boolean(res?.ok);
+}
+
+/**
+ * Upserts a batch of notice records into Turso DB via the authenticated Apps Script bridge.
+ */
+export async function syncBatchToTursoViaAppsScript(
+  user: User,
+  records: readonly SyncedNoticeRecord[]
+): Promise<number> {
+  if (records.length === 0) {
+    return 0;
+  }
+
+  let totalSynced = 0;
+  for (let i = 0; i < records.length; i += 40) {
+    const chunk = records.slice(i, i + 40).map((rec) => ({
+      noticeId: rec.id,
+      permitNumber: rec.permitNumber,
+      status: rec.status,
+      token: rec.token,
+      shareUrl: rec.shareUrl,
+      formData: rec.form,
+      driveFileId: rec.driveFileId || "",
+      driveFolderId: rec.driveFolderId || "",
+      driveFileUrl: rec.driveFileUrl || "",
+      driveFileName: rec.driveFileName || "",
+      driveAccountEmail: rec.driveAccountEmail || "",
+      syncedAt: rec.syncedAt || rec.updatedAt,
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+    }));
+
+    const res = await callAppsScriptAdmin<{ ok?: boolean; syncedCount?: number }>(
+      user,
+      {
+        action: "tursoUpsertBatch",
+        records: chunk,
+      }
+    );
+    if (res?.ok && typeof res.syncedCount === "number") {
+      totalSynced += res.syncedCount;
+    }
+  }
+  return totalSynced;
+}
+
+/**
+ * Lists one paginated slice of saved notices from Turso DB via the authenticated Apps Script bridge.
+ */
+export async function listTursoPageViaAppsScript(
+  user: User,
+  offset = 0,
+  pageSize = 12
+): Promise<{ items: CachedDriveBackupPayload[]; hasMore: boolean } | null> {
+  const res = await callAppsScriptAdmin<{
+    ok?: boolean;
+    items?: CachedDriveBackupPayload[];
+    hasMore?: boolean;
+  }>(user, {
+    action: "tursoListPage",
+    offset,
+    pageSize,
+  });
+  if (!res || !Array.isArray(res.items)) {
+    return null;
+  }
+  return {
+    items: res.items,
+    hasMore: Boolean(res.hasMore),
   };
 }

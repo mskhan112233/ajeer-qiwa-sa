@@ -5,6 +5,8 @@ const ROOT_FOLDER_NAME = "ajeer-qiwa-sa";
 const BACKUP_FOLDER_NAME = "backup";
 const PROP_ROOT_FOLDER_ID = "AJEER_ROOT_FOLDER_ID";
 const PROP_BACKUP_FOLDER_ID = "AJEER_BACKUP_FOLDER_ID";
+const PROP_TURSO_HTTP_URL = "TURSO_HTTP_URL";
+const PROP_TURSO_AUTH_TOKEN = "TURSO_AUTH_TOKEN";
 
 function jsonOutput_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
@@ -70,6 +72,184 @@ function verifyAdminFirebaseToken_(idToken) {
   return email;
 }
 
+function getTursoConfig_() {
+  const props = PropertiesService.getScriptProperties();
+  const url = String(props.getProperty(PROP_TURSO_HTTP_URL) || "").trim();
+  const token = String(props.getProperty(PROP_TURSO_AUTH_TOKEN) || "").trim();
+  if (!url || !token) {
+    return null;
+  }
+  return { url: url, token: token };
+}
+
+function toHranaArg_(val) {
+  if (val === null || val === undefined) {
+    return { type: "null" };
+  }
+  if (typeof val === "number") {
+    if (Number.isInteger(val)) {
+      return { type: "integer", value: String(val) };
+    }
+    return { type: "float", value: val };
+  }
+  return { type: "text", value: String(val) };
+}
+
+function tursoPipeline_(stmts) {
+  const cfg = getTursoConfig_();
+  if (!cfg) {
+    return null;
+  }
+  const requests = [];
+  for (var i = 0; i < stmts.length; i += 1) {
+    const stmt = stmts[i];
+    const args = Array.isArray(stmt.args) ? stmt.args.map(toHranaArg_) : [];
+    requests.push({
+      type: "execute",
+      stmt: {
+        sql: stmt.sql,
+        args: args,
+      },
+    });
+  }
+  requests.push({ type: "close" });
+
+  const res = UrlFetchApp.fetch(cfg.url, {
+    method: "post",
+    contentType: "application/json",
+    headers: {
+      Authorization: "Bearer " + cfg.token,
+    },
+    payload: JSON.stringify({ requests: requests }),
+    muteHttpExceptions: true,
+  });
+
+  if (res.getResponseCode() !== 200) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(res.getContentText() || "{}");
+    return parsed && Array.isArray(parsed.results) ? parsed.results : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function buildTursoUpsertStatement_(entry) {
+  const noticeId = String(entry.noticeId || entry.id || "").trim();
+  const formData = entry.formData || entry.noticeData || entry.form || {};
+  const permitNumber =
+    String(entry.permitNumber || (formData && formData.permitNumber) || "").trim() ||
+    "permit";
+  const status = formData.state === "invalid" || entry.status === "invalid" ? "invalid" : "valid";
+  const nowIso = new Date().toISOString();
+  const createdAt = String(entry.createdAt || entry.syncedAt || nowIso);
+  const updatedAt = String(entry.updatedAt || entry.syncedAt || nowIso);
+
+  return {
+    sql:
+      "INSERT INTO notices (id, status, permit_number, token, share_url, owner_email, form_json, drive_file_id, drive_folder_id, drive_file_url, drive_file_name, drive_account_email, synced_at, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(id) DO UPDATE SET " +
+      "status = excluded.status, " +
+      "permit_number = excluded.permit_number, " +
+      "token = excluded.token, " +
+      "share_url = excluded.share_url, " +
+      "form_json = excluded.form_json, " +
+      "drive_file_id = COALESCE(NULLIF(excluded.drive_file_id, ''), notices.drive_file_id), " +
+      "drive_folder_id = COALESCE(NULLIF(excluded.drive_folder_id, ''), notices.drive_folder_id), " +
+      "drive_file_url = COALESCE(NULLIF(excluded.drive_file_url, ''), notices.drive_file_url), " +
+      "drive_file_name = COALESCE(NULLIF(excluded.drive_file_name, ''), notices.drive_file_name), " +
+      "drive_account_email = COALESCE(NULLIF(excluded.drive_account_email, ''), notices.drive_account_email), " +
+      "synced_at = COALESCE(NULLIF(excluded.synced_at, ''), notices.synced_at), " +
+      "updated_at = excluded.updated_at",
+    args: [
+      noticeId,
+      status,
+      permitNumber.slice(0, 64),
+      String(entry.token || ""),
+      String(entry.shareUrl || ""),
+      AUTHORIZED_ADMIN_EMAIL,
+      JSON.stringify(formData),
+      entry.driveFileId || "",
+      entry.driveFolderId || "",
+      entry.driveFileUrl || "",
+      entry.driveFileName || "",
+      entry.driveAccountEmail || "",
+      entry.syncedAt || updatedAt,
+      createdAt,
+      updatedAt,
+    ],
+  };
+}
+
+function parseTursoRow_(cols, row) {
+  const out = {};
+  for (var i = 0; i < cols.length; i += 1) {
+    const colName = cols[i] && cols[i].name ? cols[i].name : String(i);
+    const cell = row[i];
+    out[colName] = cell && cell.type !== "null" ? cell.value : "";
+  }
+  return out;
+}
+
+function tursoRowToPayload_(recordMap) {
+  let formObj = null;
+  try {
+    formObj = JSON.parse(recordMap.form_json || "{}");
+  } catch (err) {
+    formObj = null;
+  }
+  if (!formObj || typeof formObj !== "object") {
+    return null;
+  }
+
+  return {
+    id: recordMap.id,
+    ownerEmail: recordMap.owner_email || AUTHORIZED_ADMIN_EMAIL,
+    driveAccountEmail: recordMap.drive_account_email || AUTHORIZED_ADMIN_EMAIL,
+    permitNumber: recordMap.permit_number || "permit",
+    status: recordMap.status === "invalid" ? "invalid" : "valid",
+    shareUrl: recordMap.share_url || "",
+    token: recordMap.token || "",
+    driveFileId: recordMap.drive_file_id || "",
+    driveFolderId: recordMap.drive_folder_id || "",
+    driveFileUrl: recordMap.drive_file_url || "",
+    driveFileName: recordMap.drive_file_name || "",
+    syncedAt: recordMap.synced_at || recordMap.updated_at || "",
+    createdAt: recordMap.created_at || "",
+    updatedAt: recordMap.updated_at || "",
+    noticeData: formObj,
+  };
+}
+
+function fetchNoticeFromTursoById_(noticeId) {
+  const results = tursoPipeline_([
+    {
+      sql:
+        "SELECT id, status, permit_number, token, share_url, owner_email, form_json, drive_file_id, drive_folder_id, drive_file_url, drive_file_name, drive_account_email, synced_at, created_at, updated_at FROM notices WHERE id = ? LIMIT 1",
+      args: [noticeId],
+    },
+  ]);
+
+  if (!results || !results[0] || results[0].type !== "ok") {
+    return null;
+  }
+  const execRes = results[0].response && results[0].response.result;
+  if (!execRes || !Array.isArray(execRes.rows) || execRes.rows.length === 0) {
+    return null;
+  }
+  const map = parseTursoRow_(execRes.cols || [], execRes.rows[0]);
+  return tursoRowToPayload_(map);
+}
+
+function saveNoticeToTurso_(entry) {
+  const stmt = buildTursoUpsertStatement_(entry);
+  const results = tursoPipeline_([stmt]);
+  return Boolean(results && results[0] && results[0].type === "ok");
+}
+
 function getOrCreateRootFolder_() {
   const props = PropertiesService.getScriptProperties();
   const savedId = props.getProperty(PROP_ROOT_FOLDER_ID);
@@ -79,9 +259,7 @@ function getOrCreateRootFolder_() {
       if (existing && !existing.isTrashed()) {
         return existing;
       }
-    } catch (err) {
-      // Fall through to folder search by name.
-    }
+    } catch (err) {}
   }
 
   const matches = DriveApp.getFoldersByName(ROOT_FOLDER_NAME);
@@ -107,9 +285,7 @@ function getOrCreateBackupFolder_(rootFolder) {
       if (existing && !existing.isTrashed()) {
         return existing;
       }
-    } catch (err) {
-      // Fall through to child folder lookup.
-    }
+    } catch (err) {}
   }
 
   const matches = rootFolder.getFoldersByName(BACKUP_FOLDER_NAME);
@@ -198,6 +374,24 @@ function doGet(e) {
       ok: true,
       service: "ajeer-drive-bridge",
       email: AUTHORIZED_ADMIN_EMAIL,
+      tursoConfigured: Boolean(getTursoConfig_()),
+    });
+  }
+
+  if (action === "tursoGet") {
+    const noticeId = String(params.noticeId || "").trim();
+    if (!/^[a-zA-Z0-9_-]{16,64}$/.test(noticeId)) {
+      return jsonOutput_({ ok: true, found: false });
+    }
+    const payload = fetchNoticeFromTursoById_(noticeId);
+    if (!payload) {
+      return jsonOutput_({ ok: true, found: false });
+    }
+    return jsonOutput_({
+      ok: true,
+      found: true,
+      source: "turso",
+      payload: payload,
     });
   }
 
@@ -224,6 +418,7 @@ function doGet(e) {
     return jsonOutput_({
       ok: true,
       found: true,
+      source: "drive",
       fileId: file.getId(),
       fileUrl: "https://drive.google.com/file/d/" + file.getId() + "/view",
       payload: payload,
@@ -239,6 +434,71 @@ function doPost(e) {
     const body = JSON.parse(raw);
     const adminEmail = verifyAdminFirebaseToken_(body.idToken);
     const action = String(body.action || "").trim();
+
+    if (action === "tursoUpsertBatch") {
+      const records = Array.isArray(body.records) ? body.records.slice(0, 50) : [];
+      if (records.length === 0) {
+        return jsonOutput_({ ok: true, syncedCount: 0 });
+      }
+      const stmts = [];
+      for (var r = 0; r < records.length; r += 1) {
+        const rec = records[r];
+        if (rec && (rec.noticeId || rec.id) && rec.token && (rec.formData || rec.form)) {
+          stmts.push(buildTursoUpsertStatement_(rec));
+        }
+      }
+      if (stmts.length === 0) {
+        return jsonOutput_({ ok: true, syncedCount: 0 });
+      }
+      const batchRes = tursoPipeline_(stmts);
+      return jsonOutput_({
+        ok: Boolean(batchRes),
+        syncedCount: batchRes ? stmts.length : 0,
+      });
+    }
+
+    if (action === "tursoSave") {
+      const noticeId = String(body.noticeId || "").trim();
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(noticeId)) {
+        return jsonOutput_({ ok: false, error: "Invalid noticeId." });
+      }
+      const saved = saveNoticeToTurso_(body);
+      return jsonOutput_({ ok: saved });
+    }
+
+    if (action === "tursoListPage") {
+      const offset = Math.max(0, Number(body.offset || 0));
+      const pageSize = Math.max(1, Math.min(25, Number(body.pageSize || 12)));
+      const results = tursoPipeline_([
+        {
+          sql:
+            "SELECT id, status, permit_number, token, share_url, owner_email, form_json, drive_file_id, drive_folder_id, drive_file_url, drive_file_name, drive_account_email, synced_at, created_at, updated_at FROM notices ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+          args: [pageSize + 1, offset],
+        },
+      ]);
+      if (!results || !results[0] || results[0].type !== "ok") {
+        return jsonOutput_({ ok: false, items: [], hasMore: false });
+      }
+      const execRes = results[0].response && results[0].response.result;
+      const cols = (execRes && execRes.cols) || [];
+      const rows = (execRes && execRes.rows) || [];
+      const hasMore = rows.length > pageSize;
+      const limitRows = hasMore ? rows.slice(0, pageSize) : rows;
+      const items = [];
+      for (var k = 0; k < limitRows.length; k += 1) {
+        const mapped = parseTursoRow_(cols, limitRows[k]);
+        const payload = tursoRowToPayload_(mapped);
+        if (payload && payload.token && payload.noticeData) {
+          items.push(payload);
+        }
+      }
+      return jsonOutput_({
+        ok: true,
+        items: items,
+        hasMore: hasMore,
+      });
+    }
+
     const rootFolder = getOrCreateRootFolder_();
     const rootFolderId = rootFolder.getId();
     const rootFolderUrl = "https://drive.google.com/drive/folders/" + rootFolderId;
@@ -253,6 +513,7 @@ function doPost(e) {
         folderUrl: rootFolderUrl,
         storageLimitBytes: quota.storageLimitBytes,
         storageUsageBytes: quota.storageUsageBytes,
+        tursoConfigured: Boolean(getTursoConfig_()),
       });
     }
 
@@ -295,6 +556,22 @@ function doPost(e) {
         Object.assign({}, activePayload, { archivedAt: nowIso })
       );
 
+      const tursoSaved = saveNoticeToTurso_({
+        noticeId: noticeId,
+        formData: formData,
+        token: token,
+        shareUrl: shareUrl,
+        permitNumber: permitNumber,
+        driveFileId: uploaded.fileId,
+        driveFolderId: rootFolderId,
+        driveFileUrl: uploaded.fileUrl,
+        driveFileName: uploaded.fileName,
+        driveAccountEmail: adminEmail,
+        syncedAt: nowIso,
+        createdAt: body.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+
       const quota = getDriveQuotaInfo_();
       return jsonOutput_({
         ok: true,
@@ -306,6 +583,7 @@ function doPost(e) {
         folderUrl: rootFolderUrl,
         accountEmail: adminEmail,
         syncedAt: nowIso,
+        tursoSaved: tursoSaved,
         storageLimitBytes: quota.storageLimitBytes,
         storageUsageBytes: quota.storageUsageBytes,
       });
@@ -352,9 +630,7 @@ function doPost(e) {
           if (insideRoot) {
             targetById.setTrashed(true);
           }
-        } catch (err) {
-          // Ignore missing ID and also check by deterministic filename.
-        }
+        } catch (err) {}
       }
 
       if (noticeId) {
@@ -365,6 +641,7 @@ function doPost(e) {
         if (namedFile) {
           namedFile.setTrashed(true);
         }
+        tursoPipeline_([{ sql: "DELETE FROM notices WHERE id = ?", args: [noticeId] }]);
       }
 
       return jsonOutput_({ ok: true });
@@ -416,6 +693,7 @@ function doPost(e) {
       const backupFolder = getOrCreateBackupFolder_(rootFolder);
       const iter = backupFolder.getFilesByType("application/json");
       const restored = [];
+      const tursoBatch = [];
 
       while (iter.hasNext()) {
         const file = iter.next();
@@ -443,14 +721,15 @@ function doPost(e) {
         }
 
         const nowIso = new Date().toISOString();
+        const permitNum =
+          String(
+            parsed.permitNumber || parsed.noticeData.permitNumber || ""
+          ).trim() || "permit";
         const activePayload = {
           id: noticeId,
           ownerEmail: AUTHORIZED_ADMIN_EMAIL,
           driveAccountEmail: adminEmail,
-          permitNumber:
-            String(
-              parsed.permitNumber || parsed.noticeData.permitNumber || ""
-            ).trim() || "permit",
+          permitNumber: permitNum,
           status:
             parsed.noticeData.state === "invalid" ? "invalid" : "valid",
           shareUrl:
@@ -467,6 +746,24 @@ function doPost(e) {
           activePayload
         );
 
+        tursoBatch.push(
+          buildTursoUpsertStatement_({
+            noticeId: noticeId,
+            formData: parsed.noticeData,
+            token: String(parsed.token),
+            shareUrl: activePayload.shareUrl,
+            permitNumber: permitNum,
+            driveFileId: activeUpload.fileId,
+            driveFolderId: rootFolderId,
+            driveFileUrl: activeUpload.fileUrl,
+            driveFileName: activeUpload.fileName,
+            driveAccountEmail: adminEmail,
+            syncedAt: nowIso,
+            createdAt: parsed.syncedAt || nowIso,
+            updatedAt: nowIso,
+          })
+        );
+
         restored.push({
           fileId: activeUpload.fileId,
           fileName: activeUpload.fileName,
@@ -474,6 +771,10 @@ function doPost(e) {
           folderId: rootFolderId,
           backup: activePayload,
         });
+      }
+
+      if (tursoBatch.length > 0) {
+        tursoPipeline_(tursoBatch);
       }
 
       return jsonOutput_({

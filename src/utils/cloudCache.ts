@@ -17,9 +17,14 @@ export interface CachedDriveBackupPayload {
   status?: "valid" | "invalid";
   shareUrl?: string;
   token?: string;
+  driveFileId?: string;
   driveFolderId?: string;
+  driveFileUrl?: string;
+  driveFileName?: string;
   driveAccountEmail?: string;
   syncedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
   archivedAt?: string;
   deletedAt?: string;
   noticeData?: AdminNoticeFormData;

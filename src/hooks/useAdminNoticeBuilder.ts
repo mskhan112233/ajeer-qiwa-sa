@@ -39,6 +39,7 @@ import {
   fetchSingleNoticeByIdFromFirestore,
 } from "@/utils/firestoreNotices";
 import {
+  fetchNoticeFromTursoViaAppsScript,
   fetchNoticeViaAppsScript,
   hasAppsScriptDriveBridge,
 } from "@/utils/appsScriptDriveSync";
@@ -399,6 +400,21 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       })().catch(() => undefined);
 
       if (hasAppsScriptDriveBridge()) {
+        void (async () => {
+          for (const candidateId of candidateIds) {
+            const tursoRecord =
+              await fetchNoticeFromTursoViaAppsScript(candidateId);
+            if (
+              tursoRecord?.noticeData &&
+              !cancelled &&
+              !userEditedRef.current
+            ) {
+              setFormData(tursoRecord.noticeData);
+              return;
+            }
+          }
+        })().catch(() => undefined);
+
         void (async () => {
           for (const candidateId of candidateIds) {
             const backup = await fetchNoticeViaAppsScript(candidateId);
