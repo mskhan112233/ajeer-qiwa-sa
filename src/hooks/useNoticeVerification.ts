@@ -68,13 +68,30 @@ export function useNoticeVerification(token?: string): {
     }
 
     let cancelled = false;
-    let remoteSettled = false;
+    let hasRemoteResult = false;
+    let latestRemoteTimestamp = "";
 
-    const applyRemoteForm = (form: AdminNoticeFormData | null | undefined) => {
-      if (cancelled || remoteSettled || !form) {
+    const applyRemoteForm = (
+      form: AdminNoticeFormData | null | undefined,
+      recordTimestamp = ""
+    ) => {
+      if (cancelled || !form) {
         return;
       }
-      remoteSettled = true;
+
+      if (
+        hasRemoteResult &&
+        (!recordTimestamp ||
+          !latestRemoteTimestamp ||
+          recordTimestamp <= latestRemoteTimestamp)
+      ) {
+        return;
+      }
+
+      hasRemoteResult = true;
+      if (recordTimestamp > latestRemoteTimestamp) {
+        latestRemoteTimestamp = recordTimestamp;
+      }
       setLiveFormOverride({ token: effectiveToken, form });
     };
 
@@ -83,7 +100,7 @@ export function useNoticeVerification(token?: string): {
     );
     if (cachedNotice?.form) {
       void Promise.resolve(cachedNotice.form).then((form) => {
-        if (!cancelled && !remoteSettled) {
+        if (!cancelled && !hasRemoteResult) {
           setLiveFormOverride({ token: effectiveToken, form });
         }
       });
@@ -99,7 +116,12 @@ export function useNoticeVerification(token?: string): {
 
     if (targetNoticeId.length >= 16 || hasFirebaseSession) {
       void fetchSingleNoticeByIdFromFirestore(targetNoticeId)
-        .then((record) => applyRemoteForm(record?.form))
+        .then((record) =>
+          applyRemoteForm(
+            record?.form,
+            record?.updatedAt || record?.syncedAt || ""
+          )
+        )
         .catch(() => undefined);
     }
 
@@ -126,7 +148,7 @@ export function useNoticeVerification(token?: string): {
             folderId,
             targetNoticeId
           );
-          applyRemoteForm(backup?.noticeData);
+          applyRemoteForm(backup?.noticeData, backup?.syncedAt || "");
         })().catch(() => undefined);
       }
     }
