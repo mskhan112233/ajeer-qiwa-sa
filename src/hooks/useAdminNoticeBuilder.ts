@@ -30,13 +30,11 @@ import {
   saveCachedCloudNotices,
   upsertLocalBackupArchive,
 } from "@/utils/cloudCache";
-import {
-  getFirebaseAuth,
-  listActiveDriveSessionEntries,
-} from "@/utils/firebase";
+import { listActiveDriveSessionEntries } from "@/utils/firebase";
 import {
   buildFirestoreNoticeId,
   fetchSingleNoticeByIdFromFirestore,
+  fetchSingleNoticeByTokenFromFirestore,
 } from "@/utils/firestoreNotices";
 import {
   fetchNoticeFromTursoViaAppsScript,
@@ -369,52 +367,47 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       });
     }
 
-    const hasFirebaseSession = (() => {
-      try {
-        return Boolean(getFirebaseAuth().currentUser);
-      } catch {
-        return false;
-      }
-    })();
-
-    if (targetNoticeId.length >= 16 || hasFirebaseSession) {
-      const candidateIds = [targetNoticeId];
-      if (!decoded.nid && decoded.id?.trim()) {
-        const stripped = decoded.id.trim();
-        for (const fallbackHint of [`TQ${stripped}`, "permit"]) {
-          const altId = buildFirestoreNoticeId(initialToken, fallbackHint);
-          if (altId.length >= 16 && !candidateIds.includes(altId)) {
-            candidateIds.push(altId);
-          }
+    const candidateIds = [targetNoticeId];
+    if (!decoded.nid && decoded.id?.trim()) {
+      const stripped = decoded.id.trim();
+      for (const fallbackHint of [`TQ${stripped}`, "permit"]) {
+        const altId = buildFirestoreNoticeId(initialToken, fallbackHint);
+        if (altId.length >= 16 && !candidateIds.includes(altId)) {
+          candidateIds.push(altId);
         }
       }
+    }
 
+    void (async () => {
+      for (const candidateId of candidateIds) {
+        const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
+        if (record?.form && !cancelled && !userEditedRef.current) {
+          setFormData(record.form);
+          return;
+        }
+      }
+      const byToken = await fetchSingleNoticeByTokenFromFirestore(initialToken);
+      if (byToken?.form && !cancelled && !userEditedRef.current) {
+        setFormData(byToken.form);
+      }
+    })().catch(() => undefined);
+
+    if (hasAppsScriptDriveBridge()) {
       void (async () => {
-        for (const candidateId of candidateIds) {
-          const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
-          if (record?.form && !cancelled && !userEditedRef.current) {
-            setFormData(record.form);
-            return;
-          }
+        const tursoRecord = await fetchNoticeFromTursoViaAppsScript(
+          targetNoticeId,
+          initialToken
+        );
+        if (
+          tursoRecord?.noticeData &&
+          !cancelled &&
+          !userEditedRef.current
+        ) {
+          setFormData(tursoRecord.noticeData);
         }
       })().catch(() => undefined);
 
-      if (hasAppsScriptDriveBridge()) {
-        void (async () => {
-          for (const candidateId of candidateIds) {
-            const tursoRecord =
-              await fetchNoticeFromTursoViaAppsScript(candidateId);
-            if (
-              tursoRecord?.noticeData &&
-              !cancelled &&
-              !userEditedRef.current
-            ) {
-              setFormData(tursoRecord.noticeData);
-              return;
-            }
-          }
-        })().catch(() => undefined);
-
+      if (targetNoticeId.length >= 16) {
         void (async () => {
           for (const candidateId of candidateIds) {
             const backup = await fetchNoticeViaAppsScript(candidateId);
@@ -538,71 +531,76 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     clearPendingEditTarget();
   }, []);
 
-  const saveCurrentToHistory = useCallback(() => {
-    const permitNumber = formData.permitNumber.trim() || "-";
-    const idSeed = extractCompactPermitSeed(formData.permitNumber);
-    const noticeId = buildFirestoreNoticeId(token, idSeed);
-    const nowIso = new Date().toISOString();
+  const saveCurrentToHistory = useCallback(
+    (syncedRecord?: SyncedNoticeRecord | null) => {
+      const permitNumber = formData.permitNumber.trim() || "-";
+      const idSeed = extractCompactPermitSeed(formData.permitNumber);
+      const noticeId =
+        syncedRecord?.id || buildFirestoreNoticeId(token, idSeed);
+      const nowIso = syncedRecord?.updatedAt || new Date().toISOString();
 
-    const nextItem: AdminRecentLinkItem = {
-      id: editingTarget?.localItemId ?? noticeId,
-      token,
-      permitNumber,
-      workerName: formData.workerName || "-",
-      state: formData.state,
-      createdAtIso: nowIso,
-    };
+      const nextItem: AdminRecentLinkItem = {
+        id: editingTarget?.localItemId ?? noticeId,
+        token,
+        permitNumber,
+        workerName: formData.workerName || "-",
+        state: formData.state,
+        createdAtIso: nowIso,
+      };
 
-    const deduped = recentLinks.filter(
-      (item) =>
-        item.token !== token &&
-        item.id !== editingTarget?.localItemId &&
-        item.token !== editingTarget?.originalToken
-    );
-    saveRecentLinks([nextItem, ...deduped].slice(0, 200));
+      const deduped = recentLinks.filter(
+        (item) =>
+          item.token !== token &&
+          item.id !== editingTarget?.localItemId &&
+          item.token !== editingTarget?.originalToken
+      );
+      saveRecentLinks([nextItem, ...deduped].slice(0, 200));
 
-    removePendingDeleteRecord(noticeId);
-    const existingCached = loadCachedCloudNotices().filter(
-      (item) =>
-        item.id !== noticeId &&
-        item.token !== token &&
-        item.token !== editingTarget?.originalToken
-    );
-    const localMirrorRecord: SyncedNoticeRecord = {
-      id: noticeId,
-      status: formData.state,
-      permitNumber,
-      token,
-      shareUrl: relativePath,
-      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
-      form: { ...formData },
-      storageSource: "local",
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    saveCachedCloudNotices([localMirrorRecord, ...existingCached]);
-    upsertLocalBackupArchive({
-      id: noticeId,
-      permitNumber,
-      status: formData.state,
-      shareUrl: relativePath,
-      token,
-      syncedAt: nowIso,
-      archivedAt: nowIso,
-      noticeData: { ...formData },
-    });
+      removePendingDeleteRecord(noticeId);
+      const existingCached = loadCachedCloudNotices().filter(
+        (item) =>
+          item.id !== noticeId &&
+          item.token !== token &&
+          item.token !== editingTarget?.originalToken
+      );
+      const localMirrorRecord: SyncedNoticeRecord = syncedRecord
+        ? {
+            ...syncedRecord,
+            form: { ...formData },
+          }
+        : {
+            id: noticeId,
+            status: formData.state,
+            permitNumber,
+            token,
+            shareUrl: relativePath,
+            ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+            form: { ...formData },
+            storageSource: "local",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+      saveCachedCloudNotices([localMirrorRecord, ...existingCached]);
+      upsertLocalBackupArchive({
+        id: noticeId,
+        permitNumber,
+        status: formData.state,
+        shareUrl: syncedRecord?.shareUrl || relativePath,
+        token,
+        driveFolderId: syncedRecord?.driveFolderId,
+        driveAccountEmail: syncedRecord?.driveAccountEmail,
+        syncedAt: syncedRecord?.syncedAt || nowIso,
+        archivedAt: nowIso,
+        noticeData: { ...formData },
+      });
 
-    if (!editingTarget) {
-      hasSavedNewDraftRef.current = true;
-    }
-    setGeneratedNotice(true);
-  }, [
-    editingTarget,
-    formData,
-    recentLinks,
-    relativePath,
-    token,
-  ]);
+      if (!editingTarget) {
+        hasSavedNewDraftRef.current = true;
+      }
+      setGeneratedNotice(true);
+    },
+    [editingTarget, formData, recentLinks, relativePath, token]
+  );
 
   const copyShareUrl = useCallback(
     async (targetToken?: string, feedbackKey = "main") => {

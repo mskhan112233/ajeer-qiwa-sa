@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { type MouseEvent, useRef, useState } from "react";
 import Link from "next/link";
 import { AdminFieldInput } from "@/components/admin/AdminFieldInput";
 import { AdminGeneratedLinkCard } from "@/components/admin/AdminGeneratedLinkCard";
@@ -45,81 +45,136 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
 
   const { syncNoticeToCloud, syncStatus } = useCloudStorageSync();
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const syncedFingerprintRef = useRef<string>("");
   const [savePopup, setSavePopup] = useState<SavePopupData>({
     isOpen: false,
     token: "",
     shareUrl: "",
     hasFirestore: false,
     hasDrive: false,
+    hasTurso: false,
   });
 
   const savedPageHref = initialToken
     ? `/notice-verification/${initialToken}/next/saved`
     : "/next/saved";
 
+  const currentFingerprint = `${token}::${JSON.stringify(formData)}`;
+
+  const runCloudSave = async () => {
+    const targetSnapshot = editingTarget;
+    const tokenSnapshot = token;
+    const shareUrlSnapshot = fullShareUrl;
+    const fingerprintSnapshot = `${tokenSnapshot}::${JSON.stringify(formData)}`;
+
+    const savedRecord = await syncNoticeToCloud({
+      formData,
+      token: tokenSnapshot,
+      shareUrl: shareUrlSnapshot,
+      existingTarget: targetSnapshot,
+      requireInteractiveAuth: false,
+    });
+
+    saveCurrentToHistory(savedRecord);
+
+    const hasFirestore = Boolean(
+      savedRecord &&
+        (savedRecord.storageSource === "both" ||
+          savedRecord.storageSource === "firebase")
+    );
+    const hasDrive = Boolean(
+      savedRecord &&
+        (savedRecord.storageSource === "both" ||
+          savedRecord.storageSource === "drive")
+    );
+    const hasTurso = Boolean(savedRecord?.tursoSaved);
+
+    if (savedRecord && (hasFirestore || hasDrive || hasTurso)) {
+      syncedFingerprintRef.current = fingerprintSnapshot;
+    }
+
+    if (savedRecord && targetSnapshot) {
+      const nextTarget = {
+        cloudNoticeId: savedRecord.id,
+        driveFileId: savedRecord.driveFileId,
+        driveFolderId: savedRecord.driveFolderId,
+        driveAccountEmail: savedRecord.driveAccountEmail,
+        localItemId: targetSnapshot.localItemId,
+        originalToken: savedRecord.token,
+        formData: savedRecord.form,
+      };
+      setEditingTarget(nextTarget);
+      savePendingEditTarget(nextTarget);
+    }
+
+    return {
+      tokenSnapshot,
+      shareUrlSnapshot,
+      hasFirestore,
+      hasDrive,
+      hasTurso,
+    };
+  };
+
   const handleSaveAndSync = async () => {
     if (isSubmitting) {
       return;
     }
 
-    const targetSnapshot = editingTarget;
     const tokenSnapshot = token;
     const shareUrlSnapshot = fullShareUrl;
 
     setIsSubmitting(true);
-    saveCurrentToHistory();
 
     try {
-      const savedRecord = await syncNoticeToCloud({
-        formData,
-        token: tokenSnapshot,
-        shareUrl: shareUrlSnapshot,
-        existingTarget: targetSnapshot,
-        requireInteractiveAuth: false,
-      });
-
-      const hasFirestore = Boolean(
-        savedRecord &&
-          (savedRecord.storageSource === "both" ||
-            savedRecord.storageSource === "firebase")
-      );
-      const hasDrive = Boolean(
-        savedRecord &&
-          (savedRecord.storageSource === "both" ||
-            savedRecord.storageSource === "drive")
-      );
-
-      if (savedRecord && targetSnapshot) {
-        const nextTarget = {
-          cloudNoticeId: savedRecord.id,
-          driveFileId: savedRecord.driveFileId,
-          driveFolderId: savedRecord.driveFolderId,
-          driveAccountEmail: savedRecord.driveAccountEmail,
-          localItemId: targetSnapshot.localItemId,
-          originalToken: savedRecord.token,
-          formData: savedRecord.form,
-        };
-        setEditingTarget(nextTarget);
-        savePendingEditTarget(nextTarget);
-      }
-
+      const outcome = await runCloudSave();
       setSavePopup({
         isOpen: true,
-        token: tokenSnapshot,
-        shareUrl: shareUrlSnapshot,
-        hasFirestore,
-        hasDrive,
+        token: outcome.tokenSnapshot,
+        shareUrl: outcome.shareUrlSnapshot,
+        hasFirestore: outcome.hasFirestore,
+        hasDrive: outcome.hasDrive,
+        hasTurso: outcome.hasTurso,
       });
     } catch {
+      saveCurrentToHistory(null);
       setSavePopup({
         isOpen: true,
         token: tokenSnapshot,
         shareUrl: shareUrlSnapshot,
         hasFirestore: false,
         hasDrive: false,
+        hasTurso: false,
       });
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleSidebarCopy = () => {
+    void copyShareUrl(undefined, "main");
+    if (syncedFingerprintRef.current !== currentFingerprint && !isSubmitting) {
+      setIsSubmitting(true);
+      void runCloudSave()
+        .catch(() => undefined)
+        .finally(() => setIsSubmitting(false));
+    }
+  };
+
+  const handleSidebarOpen = async (event: MouseEvent<HTMLAnchorElement>) => {
+    if (syncedFingerprintRef.current === currentFingerprint || isSubmitting) {
+      return;
+    }
+    event.preventDefault();
+    const targetUrl = relativePath;
+    setIsSubmitting(true);
+    try {
+      await runCloudSave();
+    } catch {
+      saveCurrentToHistory(null);
+    } finally {
+      setIsSubmitting(false);
+      window.location.assign(targetUrl);
     }
   };
 
@@ -475,7 +530,8 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
               fullShareUrl={fullShareUrl}
               relativePath={relativePath}
               isCopied={copiedId === "main"}
-              onCopy={() => void copyShareUrl(undefined, "main")}
+              onCopy={handleSidebarCopy}
+              onOpen={(event) => void handleSidebarOpen(event)}
             />
 
             <AdminLivePreview content={previewContent} />

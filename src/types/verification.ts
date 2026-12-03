@@ -103,6 +103,7 @@ export interface SyncedNoticeRecord {
   driveAccountEmail?: string;
   syncedAt?: string;
   storageSource?: "both" | "firebase" | "drive" | "local";
+  tursoSaved?: boolean;
   createdAt: string;
   updatedAt: string;
 }

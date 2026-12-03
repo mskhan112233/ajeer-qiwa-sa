@@ -8,12 +8,22 @@ service cloud.firestore {
     // ===============================================================
     //
     // Access Model:
-    //   - Single verified admin account: ajeerqiwaksa9102@gmail.com
-    //   - Public `/notices/{noticeId}` single-document `get` is permitted only
-    //     when the caller knows an exact >= 16-character notice document ID;
-    //     collection queries (`list`) and all writes/deletes are admin-only.
-    //   - All other collections (`settings`, `driveAccounts`) and paths deny
-    //     all unauthenticated users and non-admin Google accounts.
+    //   - Loginless access (`request.auth == null` permitted) so any browser
+    //     opening `/next`, `/next/saved`, `/next/connect`, or public verification
+    //     links (`/notice-verification/...`) can load and manage notices, Drive
+    //     accounts, and Google Drive folder settings without Google sign-in.
+    //   - `/notices/{noticeId}`: `get`, `list`, and `delete` permitted without login;
+    //     `create` and `update` enforce strict `isValidNotice` / `isValidNoticeForm`
+    //     schema validation and `ownerEmail == 'ajeerqiwaksa9102@gmail.com'`;
+    //     `update` preserves existing immutable fields (`id`, `ownerEmail`, `createdAt`).
+    //   - `/settings/{settingId}`: strictly restricted to `settingId == 'googleDrive'`;
+    //     `read`, `create`, and `update` permitted without login with strict
+    //     `isValidDriveSettings` schema validation and immutable `ownerEmail`;
+    //     `delete` is always denied.
+    //   - `/driveAccounts/{accountId}`: `read` and `delete` permitted without login;
+    //     `create` and `update` enforce strict `isValidDriveAccount` schema validation;
+    //     `update` preserves immutable fields (`id`, `email`, `ownerEmail`, `createdAt`).
+    //   - All other collections, document IDs, and subcollections are denied by default.
     //
     // Collection: notices
     // Document ID: {noticeId} (string, 1..64 chars, must match `id`)
@@ -69,21 +79,6 @@ service cloud.firestore {
     // ===============================================================
     // Helper Functions
     // ===============================================================
-
-    // Check if the user is authenticated
-    function isAuthenticated() {
-      return request.auth != null;
-    }
-
-    // Check if the authenticated user is the single verified admin account
-    function isAdmin() {
-      return isAuthenticated() &&
-             'email_verified' in request.auth.token &&
-             request.auth.token.email_verified == true &&
-             'email' in request.auth.token &&
-             request.auth.token.email is string &&
-             request.auth.token.email.lower() == 'ajeerqiwaksa9102@gmail.com';
-    }
 
     // Validate required fields exist in a map/document
     function hasRequiredFields(data, fields) {
@@ -346,38 +341,33 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // Notices registry: single-doc get for admin or >= 16-char ID; list/writes admin-only
+    // Notices registry: loginless read/write/delete with strict schema & immutability validation
     match /notices/{noticeId} {
-      allow get: if isAdmin() || noticeId.size() >= 16;
-      allow list: if isAdmin();
-      allow create: if isAdmin() && isValidNotice(request.resource.data, noticeId);
-      allow update: if isAdmin() &&
-                       isValidNotice(request.resource.data, noticeId) &&
+      allow get, list: if true;
+      allow create: if isValidNotice(request.resource.data, noticeId);
+      allow update: if isValidNotice(request.resource.data, noticeId) &&
                        areExistingNoticeImmutableFieldsUnchanged(request.resource.data, resource.data);
-      allow delete: if isAdmin();
+      allow delete: if true;
     }
 
-    // Admin-only singleton Google Drive settings document
+    // Loginless singleton Google Drive settings document (restricted strictly to 'googleDrive')
     match /settings/{settingId} {
-      allow read: if isAdmin() && settingId == 'googleDrive';
-      allow create: if isAdmin() &&
-                       settingId == 'googleDrive' &&
+      allow read: if settingId == 'googleDrive';
+      allow create: if settingId == 'googleDrive' &&
                        isValidDriveSettings(request.resource.data);
-      allow update: if isAdmin() &&
-                       settingId == 'googleDrive' &&
+      allow update: if settingId == 'googleDrive' &&
                        isValidDriveSettings(request.resource.data) &&
                        areImmutableFieldsUnchanged(['ownerEmail']);
       allow delete: if false;
     }
 
-    // Admin-only multi-account Google Drive failover registry
+    // Loginless multi-account Google Drive failover registry with strict schema validation
     match /driveAccounts/{accountId} {
-      allow read: if isAdmin();
-      allow create: if isAdmin() && isValidDriveAccount(request.resource.data, accountId);
-      allow update: if isAdmin() &&
-                       isValidDriveAccount(request.resource.data, accountId) &&
+      allow read: if true;
+      allow create: if isValidDriveAccount(request.resource.data, accountId);
+      allow update: if isValidDriveAccount(request.resource.data, accountId) &&
                        areImmutableFieldsUnchanged(['id', 'email', 'ownerEmail', 'createdAt']);
-      allow delete: if isAdmin();
+      allow delete: if true;
     }
 
     // Catch-all default deny for all other paths and subcollections

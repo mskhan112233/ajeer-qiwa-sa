@@ -72,6 +72,17 @@ function verifyAdminFirebaseToken_(idToken) {
   return email;
 }
 
+function resolveActorEmail_(idToken) {
+  if (typeof idToken === "string" && idToken.trim()) {
+    try {
+      return verifyAdminFirebaseToken_(idToken);
+    } catch (err) {
+      // Allow loginless admin panel operation under the configured owner account.
+    }
+  }
+  return AUTHORIZED_ADMIN_EMAIL;
+}
+
 function getTursoConfig_() {
   const props = PropertiesService.getScriptProperties();
   const url = String(props.getProperty(PROP_TURSO_HTTP_URL) || "").trim();
@@ -224,14 +235,33 @@ function tursoRowToPayload_(recordMap) {
   };
 }
 
-function fetchNoticeFromTursoById_(noticeId) {
-  const results = tursoPipeline_([
-    {
-      sql:
-        "SELECT id, status, permit_number, token, share_url, owner_email, form_json, drive_file_id, drive_folder_id, drive_file_url, drive_file_name, drive_account_email, synced_at, created_at, updated_at FROM notices WHERE id = ? LIMIT 1",
-      args: [noticeId],
-    },
-  ]);
+function fetchNoticeFromTurso_(noticeId, token) {
+  const cleanId = String(noticeId || "").trim();
+  const cleanToken = String(token || "").trim();
+  const hasId = /^[a-zA-Z0-9_-]{16,64}$/.test(cleanId);
+  const hasToken = cleanToken.length >= 16 && cleanToken.length <= 8192;
+
+  if (!hasId && !hasToken) {
+    return null;
+  }
+
+  var sql = "";
+  var args = [];
+  if (hasId && hasToken) {
+    sql =
+      "SELECT id, status, permit_number, token, share_url, owner_email, form_json, drive_file_id, drive_folder_id, drive_file_url, drive_file_name, drive_account_email, synced_at, created_at, updated_at FROM notices WHERE id = ? OR token = ? ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1";
+    args = [cleanId, cleanToken, cleanId];
+  } else if (hasId) {
+    sql =
+      "SELECT id, status, permit_number, token, share_url, owner_email, form_json, drive_file_id, drive_folder_id, drive_file_url, drive_file_name, drive_account_email, synced_at, created_at, updated_at FROM notices WHERE id = ? LIMIT 1";
+    args = [cleanId];
+  } else {
+    sql =
+      "SELECT id, status, permit_number, token, share_url, owner_email, form_json, drive_file_id, drive_folder_id, drive_file_url, drive_file_name, drive_account_email, synced_at, created_at, updated_at FROM notices WHERE token = ? ORDER BY updated_at DESC LIMIT 1";
+    args = [cleanToken];
+  }
+
+  const results = tursoPipeline_([{ sql: sql, args: args }]);
 
   if (!results || !results[0] || results[0].type !== "ok") {
     return null;
@@ -380,10 +410,8 @@ function doGet(e) {
 
   if (action === "tursoGet") {
     const noticeId = String(params.noticeId || "").trim();
-    if (!/^[a-zA-Z0-9_-]{16,64}$/.test(noticeId)) {
-      return jsonOutput_({ ok: true, found: false });
-    }
-    const payload = fetchNoticeFromTursoById_(noticeId);
+    const token = String(params.token || "").trim();
+    const payload = fetchNoticeFromTurso_(noticeId, token);
     if (!payload) {
       return jsonOutput_({ ok: true, found: false });
     }
@@ -432,7 +460,7 @@ function doPost(e) {
   try {
     const raw = (e && e.postData && e.postData.contents) || "{}";
     const body = JSON.parse(raw);
-    const adminEmail = verifyAdminFirebaseToken_(body.idToken);
+    const adminEmail = resolveActorEmail_(body.idToken);
     const action = String(body.action || "").trim();
 
     if (action === "tursoUpsertBatch") {
@@ -540,6 +568,8 @@ function doPost(e) {
         token: token,
         driveFolderId: rootFolderId,
         syncedAt: nowIso,
+        createdAt: String(body.createdAt || nowIso),
+        updatedAt: nowIso,
         noticeData: formData,
       };
 

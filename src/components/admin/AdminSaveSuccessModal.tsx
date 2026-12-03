@@ -8,6 +8,7 @@ export interface SavePopupData {
   shareUrl: string;
   hasFirestore: boolean;
   hasDrive: boolean;
+  hasTurso: boolean;
 }
 
 interface AdminSaveSuccessModalProps {
@@ -49,10 +50,11 @@ export function AdminSaveSuccessModal({
     return null;
   }
 
-  const bothSaved = popup.hasFirestore && popup.hasDrive;
-  const anySaved = popup.hasFirestore || popup.hasDrive;
+  const allSaved = popup.hasFirestore && popup.hasDrive && popup.hasTurso;
+  const bothCoreSaved = popup.hasFirestore && popup.hasDrive;
+  const anySaved = popup.hasFirestore || popup.hasDrive || popup.hasTurso;
 
-  const modalTitle = bothSaved
+  const modalTitle = bothCoreSaved
     ? "تم الحفظ في Google Drive و Firebase بنجاح"
     : anySaved
       ? "تم الحفظ بنجاح"
@@ -95,7 +97,7 @@ export function AdminSaveSuccessModal({
           {modalTitle}
         </h2>
 
-        {!popup.hasFirestore || !popup.hasDrive ? (
+        {!allSaved ? (
           <div className="adminSavePopup__redList" role="status">
             {!popup.hasFirestore ? (
               <p className="adminSavePopup__redLine">
@@ -105,6 +107,11 @@ export function AdminSaveSuccessModal({
             {!popup.hasDrive ? (
               <p className="adminSavePopup__redLine">
                 لم يتم الحفظ في Google Drive
+              </p>
+            ) : null}
+            {!popup.hasTurso ? (
+              <p className="adminSavePopup__redLine">
+                لم يتم الحفظ في Turso Database
               </p>
             ) : null}
           </div>

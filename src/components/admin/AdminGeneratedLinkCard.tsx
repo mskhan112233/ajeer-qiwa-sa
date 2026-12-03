@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import { ADMIN_COPY } from "@/data/adminData";
 
 interface AdminGeneratedLinkCardProps {
@@ -5,6 +6,7 @@ interface AdminGeneratedLinkCardProps {
   relativePath: string;
   isCopied: boolean;
   onCopy: () => void;
+  onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 /**
@@ -15,6 +17,7 @@ export function AdminGeneratedLinkCard({
   relativePath,
   isCopied,
   onCopy,
+  onOpen,
 }: AdminGeneratedLinkCardProps) {
   return (
     <section className="adminCard" aria-labelledby="generated-link-heading">
@@ -46,7 +49,11 @@ export function AdminGeneratedLinkCard({
           {isCopied ? ADMIN_COPY.copiedLinkLabel : ADMIN_COPY.copyLinkLabel}
         </button>
 
-        <a href={relativePath} className="adminBtn adminBtn--navy">
+        <a
+          href={relativePath}
+          className="adminBtn adminBtn--navy"
+          onClick={onOpen}
+        >
           {ADMIN_COPY.openLinkLabel}
         </a>
       </div>

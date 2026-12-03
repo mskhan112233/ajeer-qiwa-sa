@@ -30,6 +30,7 @@ export interface AppsScriptSaveResponse {
   folderUrl: string;
   accountEmail: string;
   syncedAt: string;
+  tursoSaved: boolean;
   storageLimitBytes: number;
   storageUsageBytes: number;
 }
@@ -105,21 +106,31 @@ export async function fetchNoticeViaAppsScript(
 
 /**
  * Publicly fetches a single notice row from Turso DB via the server-side Apps Script bridge
- * using its deterministic `>= 16`-character `noticeId` (avoiding slow Drive folder scans).
+ * using its deterministic `>= 16`-character `noticeId` or canonical share `token`.
  */
 export async function fetchNoticeFromTursoViaAppsScript(
-  noticeId: string
+  noticeId: string,
+  token?: string
 ): Promise<CachedDriveBackupPayload | null> {
-  if (!hasAppsScriptDriveBridge() || noticeId.trim().length < 16) {
+  const cleanId = noticeId.trim();
+  const cleanToken = token?.trim() || "";
+  if (
+    !hasAppsScriptDriveBridge() ||
+    (cleanId.length < 16 && cleanToken.length < 16)
+  ) {
     return null;
   }
 
   try {
     const baseUrl = getAppsScriptBridgeUrl();
-    const res = await fetch(
-      `${baseUrl}?action=tursoGet&noticeId=${encodeURIComponent(noticeId.trim())}`,
-      { method: "GET" }
-    );
+    const qs = new URLSearchParams({ action: "tursoGet" });
+    if (cleanId.length >= 16) {
+      qs.set("noticeId", cleanId);
+    }
+    if (cleanToken.length >= 16) {
+      qs.set("token", cleanToken);
+    }
+    const res = await fetch(`${baseUrl}?${qs.toString()}`, { method: "GET" });
     if (!res.ok) {
       return null;
     }
@@ -138,7 +149,7 @@ export async function fetchNoticeFromTursoViaAppsScript(
 }
 
 async function callAppsScriptAdmin<T extends { ok?: boolean }>(
-  user: User,
+  user: User | null | undefined,
   body: Record<string, unknown>
 ): Promise<T | null> {
   if (!hasAppsScriptDriveBridge()) {
@@ -146,17 +157,23 @@ async function callAppsScriptAdmin<T extends { ok?: boolean }>(
   }
 
   try {
-    const idToken = await user.getIdToken();
+    const idToken = user
+      ? await user.getIdToken().catch(() => undefined)
+      : undefined;
     const res = await fetch(getAppsScriptBridgeUrl(), {
       method: "POST",
       headers: {
         // Use text/plain to keep CORS a simple request with Google Apps Script Web Apps.
         "Content-Type": "text/plain;charset=utf-8",
       },
-      body: JSON.stringify({
-        ...body,
-        idToken,
-      }),
+      body: JSON.stringify(
+        idToken
+          ? {
+              ...body,
+              idToken,
+            }
+          : body
+      ),
     });
 
     if (!res.ok) {
@@ -177,7 +194,7 @@ async function callAppsScriptAdmin<T extends { ok?: boolean }>(
  * Checks permanent Drive folder and quota status through the authenticated Apps Script bridge.
  */
 export async function getAppsScriptDriveStatus(
-  user: User
+  user: User | null
 ): Promise<AppsScriptStatusResponse | null> {
   const res = await callAppsScriptAdmin<Partial<AppsScriptStatusResponse>>(
     user,
@@ -203,7 +220,7 @@ export async function getAppsScriptDriveStatus(
  * via Google Apps Script using the signed-in admin Firebase ID token.
  */
 export async function saveNoticeViaAppsScript(
-  user: User,
+  user: User | null,
   params: {
     noticeId: string;
     formData: AdminNoticeFormData;
@@ -235,6 +252,7 @@ export async function saveNoticeViaAppsScript(
       res.folderUrl || `https://drive.google.com/drive/folders/${res.folderId}`,
     accountEmail: res.accountEmail || AUTHORIZED_ADMIN_EMAIL,
     syncedAt: res.syncedAt || new Date().toISOString(),
+    tursoSaved: Boolean(res.tursoSaved),
     storageLimitBytes: Number(res.storageLimitBytes) || 0,
     storageUsageBytes: Number(res.storageUsageBytes) || 0,
   };
@@ -244,7 +262,7 @@ export async function saveNoticeViaAppsScript(
  * Deletes an active notice file in Google Drive while preserving its archive backup in `backup/`.
  */
 export async function deleteNoticeViaAppsScript(
-  user: User,
+  user: User | null,
   params: {
     noticeId: string;
     driveFileId?: string;
@@ -270,7 +288,7 @@ export async function deleteNoticeViaAppsScript(
  * Loads one paginated page of Drive notice records through the permanent Apps Script bridge.
  */
 export async function listDrivePageViaAppsScript(
-  user: User,
+  user: User | null,
   offset = 0,
   pageSize = 12
 ): Promise<AppsScriptListPageResponse | null> {
@@ -297,7 +315,7 @@ export async function listDrivePageViaAppsScript(
  * Restores archived Drive backups modified within the chosen `days` window server-side.
  */
 export async function restoreBackupDaysViaAppsScript(
-  user: User,
+  user: User | null,
   days: number
 ): Promise<AppsScriptRestoreResponse | null> {
   const res = await callAppsScriptAdmin<Partial<AppsScriptRestoreResponse>>(
@@ -320,7 +338,7 @@ export async function restoreBackupDaysViaAppsScript(
  * Saves or updates a single notice record in Turso DB via the authenticated Apps Script bridge.
  */
 export async function saveNoticeToTursoViaAppsScript(
-  user: User,
+  user: User | null,
   params: {
     noticeId: string;
     formData: AdminNoticeFormData;
@@ -345,7 +363,7 @@ export async function saveNoticeToTursoViaAppsScript(
  * Upserts a batch of notice records into Turso DB via the authenticated Apps Script bridge.
  */
 export async function syncBatchToTursoViaAppsScript(
-  user: User,
+  user: User | null,
   records: readonly SyncedNoticeRecord[]
 ): Promise<number> {
   if (records.length === 0) {
@@ -389,7 +407,7 @@ export async function syncBatchToTursoViaAppsScript(
  * Lists one paginated slice of saved notices from Turso DB via the authenticated Apps Script bridge.
  */
 export async function listTursoPageViaAppsScript(
-  user: User,
+  user: User | null,
   offset = 0,
   pageSize = 12
 ): Promise<{ items: CachedDriveBackupPayload[]; hasMore: boolean } | null> {

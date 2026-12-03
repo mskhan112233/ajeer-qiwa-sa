@@ -11,6 +11,7 @@ import {
   type QueryDocumentSnapshot,
   setDoc,
   startAfter,
+  where,
 } from "firebase/firestore";
 import {
   AUTHORIZED_ADMIN_EMAIL,
@@ -568,6 +569,31 @@ export async function fetchSingleNoticeByIdFromFirestore(
   }
 
   return mapFirestoreDocToSyncedNotice(snap.id, snap.data());
+}
+
+/**
+ * Fallback lookup querying Firestore by exact notice `token` when ID differs from seed hash.
+ */
+export async function fetchSingleNoticeByTokenFromFirestore(
+  token: string
+): Promise<SyncedNoticeRecord | null> {
+  const cleanToken = token.trim();
+  if (!cleanToken || cleanToken.length < 16) {
+    return null;
+  }
+
+  const db = getFirebaseFirestore();
+  const q = query(
+    collection(db, FIRESTORE_COLLECTION_NOTICES),
+    where("token", "==", cleanToken),
+    limit(1)
+  );
+  const snapshot = await getDocs(q);
+  const firstDoc = snapshot.docs[0];
+  if (!firstDoc) {
+    return null;
+  }
+  return mapFirestoreDocToSyncedNotice(firstDoc.id, firstDoc.data());
 }
 
 /**

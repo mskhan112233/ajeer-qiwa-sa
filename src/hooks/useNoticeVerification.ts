@@ -11,13 +11,11 @@ import {
   loadCachedCloudNotices,
   loadCachedDriveAccounts,
 } from "@/utils/cloudCache";
-import {
-  getFirebaseAuth,
-  listActiveDriveSessionEntries,
-} from "@/utils/firebase";
+import { listActiveDriveSessionEntries } from "@/utils/firebase";
 import {
   buildFirestoreNoticeId,
   fetchSingleNoticeByIdFromFirestore,
+  fetchSingleNoticeByTokenFromFirestore,
 } from "@/utils/firestoreNotices";
 import {
   fetchNoticeFromTursoViaAppsScript,
@@ -101,7 +99,9 @@ export function useNoticeVerification(token?: string): {
     };
 
     const cachedNotice = loadCachedCloudNotices().find(
-      (item) => item.id === targetNoticeId || item.token === effectiveToken
+      (item) =>
+        item.storageSource !== "local" &&
+        (item.id === targetNoticeId || item.token === effectiveToken)
     );
     if (cachedNotice?.form) {
       void Promise.resolve(cachedNotice.form).then((form) => {
@@ -110,14 +110,6 @@ export function useNoticeVerification(token?: string): {
         }
       });
     }
-
-    const hasFirebaseSession = (() => {
-      try {
-        return Boolean(getFirebaseAuth().currentUser);
-      } catch {
-        return false;
-      }
-    })();
 
     const candidateIds = [targetNoticeId];
     if (!tokenPreview.nid && tokenPreview.id?.trim()) {
@@ -130,45 +122,55 @@ export function useNoticeVerification(token?: string): {
       }
     }
 
-    if (targetNoticeId.length >= 16 || hasFirebaseSession) {
-      void (async () => {
-        for (const candidateId of candidateIds) {
-          const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
-          if (record?.form) {
-            applyRemoteForm(
-              record.form,
-              record.updatedAt || record.syncedAt || ""
-            );
-            return;
-          }
+    void (async () => {
+      for (const candidateId of candidateIds) {
+        const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
+        if (record?.form) {
+          applyRemoteForm(
+            record.form,
+            record.updatedAt || record.syncedAt || ""
+          );
+          return;
         }
-      })().catch(() => undefined);
-    }
+      }
+      const byToken =
+        await fetchSingleNoticeByTokenFromFirestore(effectiveToken);
+      if (byToken?.form) {
+        applyRemoteForm(
+          byToken.form,
+          byToken.updatedAt || byToken.syncedAt || ""
+        );
+      }
+    })().catch(() => undefined);
 
-    if (hasAppsScriptDriveBridge() && targetNoticeId.length >= 16) {
+    if (hasAppsScriptDriveBridge()) {
       void (async () => {
-        for (const candidateId of candidateIds) {
-          const tursoRecord =
-            await fetchNoticeFromTursoViaAppsScript(candidateId);
-          if (tursoRecord?.noticeData) {
-            applyRemoteForm(
-              tursoRecord.noticeData,
-              tursoRecord.updatedAt || tursoRecord.syncedAt || ""
-            );
-            return;
-          }
+        const tursoRecord = await fetchNoticeFromTursoViaAppsScript(
+          targetNoticeId,
+          effectiveToken
+        );
+        if (tursoRecord?.noticeData) {
+          applyRemoteForm(
+            tursoRecord.noticeData,
+            tursoRecord.updatedAt || tursoRecord.syncedAt || ""
+          );
         }
       })().catch(() => undefined);
 
-      void (async () => {
-        for (const candidateId of candidateIds) {
-          const backup = await fetchNoticeViaAppsScript(candidateId);
-          if (backup?.noticeData) {
-            applyRemoteForm(backup.noticeData, backup.syncedAt || "");
-            return;
+      if (targetNoticeId.length >= 16) {
+        void (async () => {
+          for (const candidateId of candidateIds) {
+            const backup = await fetchNoticeViaAppsScript(candidateId);
+            if (backup?.noticeData) {
+              applyRemoteForm(
+                backup.noticeData,
+                backup.updatedAt || backup.syncedAt || ""
+              );
+              return;
+            }
           }
-        }
-      })().catch(() => undefined);
+        })().catch(() => undefined);
+      }
     }
 
     const activeSessions = listActiveDriveSessionEntries();
