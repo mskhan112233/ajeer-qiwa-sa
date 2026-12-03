@@ -1,0 +1,22 @@
+import type { FirebaseOptions } from "firebase/app";
+
+export const FIREBASE_CONFIG: FirebaseOptions = {
+  apiKey:
+    process.env.NEXT_PUBLIC_FIREBASE_API_KEY ??
+    "AIzaSyC88ycWLIjyYeXVmfOtq5ulbBgxEgBm_bc",
+  authDomain:
+    process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN ??
+    "ajeer-qiwa-sa-b4d2e.firebaseapp.com",
+  projectId:
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ?? "ajeer-qiwa-sa-b4d2e",
+  storageBucket:
+    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ??
+    "ajeer-qiwa-sa-b4d2e.firebasestorage.app",
+  messagingSenderId:
+    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ?? "10521263466",
+  appId:
+    process.env.NEXT_PUBLIC_FIREBASE_APP_ID ??
+    "1:10521263466:web:2f4ec1c90920eadc6e7913",
+  measurementId:
+    process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID ?? "G-87ZET4KFN7",
+};

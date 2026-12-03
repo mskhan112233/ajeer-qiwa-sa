@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { FirebaseInitializer } from "@/components/common/FirebaseInitializer";
 import { SITE_METADATA } from "@/data/siteMetadata";
 import "./globals.css";
 
@@ -32,7 +33,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       data-scroll-behavior="smooth"
       suppressHydrationWarning
     >
-      <body suppressHydrationWarning>{children}</body>
+      <body suppressHydrationWarning>
+        <FirebaseInitializer />
+        {children}
+      </body>
     </html>
   );
 }
