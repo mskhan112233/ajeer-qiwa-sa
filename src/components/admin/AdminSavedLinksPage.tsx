@@ -33,6 +33,7 @@ interface CombinedSavedLinkItem {
 
 function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
   const [viewMode, setViewMode] = useState<SavedLinksViewMode>("grid");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const didInitialQuickLoadRef = useRef(false);
 
@@ -96,6 +97,34 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
       b.sortDate.localeCompare(a.sortDate)
     );
   }, [cloudNotices, recentLinks]);
+
+  const filteredItems = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) {
+      return items;
+    }
+
+    return items.filter((item) => {
+      const statusText = item.state === "valid" ? "ساري / فعال" : "غير صالح";
+      const sharePath = `/notice-verification/${item.token}`;
+      const searchableParts = [
+        item.permitNumber,
+        item.workerName,
+        statusText,
+        item.token,
+        sharePath,
+        item.driveEmail ?? "",
+        item.cloudRecord?.shareUrl ?? "",
+        item.cloudRecord?.form.workerId ?? "",
+        item.cloudRecord?.form.facilityName ?? "",
+        item.cloudRecord?.form.facilityNumber ?? "",
+      ];
+
+      return searchableParts.some((part) =>
+        part.toLowerCase().includes(query)
+      );
+    });
+  }, [items, searchQuery]);
 
   const backToAdminHref = initialToken
     ? `/notice-verification/${initialToken}/next`
@@ -163,7 +192,9 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
               <h2 className="adminModalHeader__title">
                 جميع التصاريح والروابط المحفوظة
               </h2>
-              <span className="adminModalHeader__count">{items.length}</span>
+              <span className="adminModalHeader__count">
+                {filteredItems.length}
+              </span>
               {isLoadingNotices ? (
                 <span className="adminModalHeader__loading">
                   جاري التحميل...
@@ -171,11 +202,50 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
               ) : null}
             </div>
 
-            <div
-              className="adminViewSwitch"
-              role="group"
-              aria-label="طريقة العرض"
-            >
+            <div className="adminSavedToolbarActions">
+              <div className="adminSavedSearchWrap">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="adminSavedSearchIcon"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input
+                  id="saved-links-search"
+                  name="savedLinksSearch"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="ابحث بالاسم، رقم التصريح، أو الرابط..."
+                  aria-label="البحث في الروابط المحفوظة"
+                  className="adminSavedSearchInput"
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    aria-label="مسح البحث"
+                    className="adminSavedSearchClear"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    ✕
+                  </button>
+                ) : null}
+              </div>
+
+              <div
+                className="adminViewSwitch"
+                role="group"
+                aria-label="طريقة العرض"
+              >
               <button
                 type="button"
                 aria-label="عرض شبكي"
@@ -235,14 +305,17 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
                   <circle cx="4" cy="18" r="1" fill="currentColor" />
                 </svg>
               </button>
+              </div>
             </div>
           </div>
 
-          {items.length === 0 ? (
+          {filteredItems.length === 0 ? (
             <div className="adminModalEmpty">
-              {isLoadingNotices
-                ? "جاري جلب الروابط من Firebase و Google Drive..."
-                : "لا توجد روابط محفوظة بعد."}
+              {items.length === 0
+                ? isLoadingNotices
+                  ? "جاري جلب الروابط من Firebase و Google Drive..."
+                  : "لا توجد روابط محفوظة بعد."
+                : "لا توجد نتائج مطابقة للبحث."}
             </div>
           ) : (
             <div
@@ -252,7 +325,7 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
                   : "adminSavedLinksList"
               }
             >
-              {items.map((item) => {
+              {filteredItems.map((item) => {
                 const isDeleting = deletingKey === item.key;
 
                 return (
