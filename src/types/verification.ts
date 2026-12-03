@@ -77,3 +77,35 @@ export interface AdminRecentLinkItem {
   state: VerificationResultState;
   createdAtIso: string;
 }
+
+export interface DriveFolderConfig {
+  folderId: string;
+  folderName: string;
+  folderUrl: string;
+  ownerEmail: string;
+  updatedAt: string;
+}
+
+export interface SyncedNoticeRecord {
+  id: string;
+  status: VerificationResultState;
+  permitNumber: string;
+  token: string;
+  shareUrl: string;
+  ownerEmail: string;
+  form: AdminNoticeFormData;
+  driveFileId?: string;
+  driveFolderId?: string;
+  driveFileUrl?: string;
+  driveFileName?: string;
+  syncedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CloudSyncStatus {
+  phase: "idle" | "connecting" | "syncing" | "success" | "warning" | "error";
+  message: string;
+  actionUrl?: string;
+  actionLabel?: string;
+}

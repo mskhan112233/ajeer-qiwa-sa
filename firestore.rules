@@ -1,0 +1,284 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Access Model:
+    //   - Single verified admin account: ajeerqiwaksa9102@gmail.com
+    //   - Public /notice-verification/<token> routes decode notice payloads
+    //     directly from the URL token and do NOT query Cloud Firestore.
+    //   - All unauthenticated users and non-admin Google accounts are denied.
+    //
+    // Collection: notices
+    // Document ID: {noticeId} (string, 1..64 chars, must match `id`)
+    // Fields:
+    //   - id: string (required, 1..64 chars, equals noticeId, immutable on update)
+    //   - status: string (required, enum: 'valid' | 'invalid')
+    //   - permitNumber: string (required, 1..64 chars)
+    //   - token: string (required, 1..8192 chars)
+    //   - shareUrl: string (required, 1..8500 chars, http(s) URL or /notice-verification/ path)
+    //   - ownerEmail: string (required, equals 'ajeerqiwaksa9102@gmail.com', immutable on update)
+    //   - form: map (required, non-empty, keys subset of the 20 form fields below, each string <= 500 chars):
+    //       decisionTitle, resultTitle, resultSubtitle, confirmText1, confirmText2,
+    //       permitSectionTitle, permitNumber, permitType, startDate, endDate,
+    //       workerSectionTitle, workerName, workerId, nationality, occupation,
+    //       gender, birthDate, facilitySectionTitle, facilityNumber, facilityName
+    //   - updatedAt: timestamp | string (required, non-empty string <= 64 chars if string)
+    //   - createdAt: timestamp | string (required, non-empty string <= 64 chars if string, immutable on update)
+    //   - driveFileId: string (optional, 0..256 chars)
+    //   - driveFolderId: string (optional, 0..256 chars)
+    //   - driveFileUrl: string (optional, 0..512 chars, empty or http(s) URL)
+    //   - driveFileName: string (optional, 0..256 chars)
+    //   - syncedAt: string (optional, 0..64 chars)
+    //
+    // Collection: settings
+    // Document ID: 'googleDrive' (only permitted document ID)
+    // Fields:
+    //   - folderId: string (required, 1..256 chars)
+    //   - folderName: string (required, 1..128 chars)
+    //   - folderUrl: string (required, 1..512 chars, http(s) URL)
+    //   - ownerEmail: string (required, equals 'ajeerqiwaksa9102@gmail.com', immutable on update)
+    //   - updatedAt: timestamp | string (required, non-empty string <= 64 chars if string)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user is the single verified admin account
+    function isAdmin() {
+      return isAuthenticated() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'ajeerqiwaksa9102@gmail.com';
+    }
+
+    // Validate required fields exist in a map/document
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate that a map/document contains only the allowed fields
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate a string within inclusive length bounds
+    function isValidBoundedString(value, minLen, maxLen) {
+      return value is string &&
+             value.size() >= minLen &&
+             value.size() <= maxLen;
+    }
+
+    // Validate an optional field in a map as a bounded string when present
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             isValidBoundedString(data[field], minLen, maxLen);
+    }
+
+    // Validate HTTP/HTTPS URL format
+    function isValidUrl(url) {
+      return url is string &&
+             (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    // Validate notice shareUrl (full http(s) URL or relative /notice-verification/ path)
+    function isValidShareUrl(url) {
+      return isValidBoundedString(url, 1, 8500) &&
+             (isValidUrl(url) || url.matches('^/notice-verification/.*'));
+    }
+
+    // Validate optional URL field (absent, empty string, or valid http(s) URL within bounds)
+    function isValidOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() <= maxLen &&
+              (data[field].size() == 0 || isValidUrl(data[field])));
+    }
+
+    // Validate timestamp or non-empty string up to maxLen chars
+    function isValidTimestampOrString(value, maxLen) {
+      return value is timestamp ||
+             isValidBoundedString(value, 1, maxLen);
+    }
+
+    // Validate ownerEmail matches the single verified admin account
+    function isValidAdminOwnerEmail(email) {
+      return email is string &&
+             email == 'ajeerqiwaksa9102@gmail.com';
+    }
+
+    // Ensure specified immutable fields are not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validate the nested `form` map inside a notice document
+    function isValidNoticeForm(form) {
+      let allowedFormFields = [
+        'decisionTitle',
+        'resultTitle',
+        'resultSubtitle',
+        'confirmText1',
+        'confirmText2',
+        'permitSectionTitle',
+        'permitNumber',
+        'permitType',
+        'startDate',
+        'endDate',
+        'workerSectionTitle',
+        'workerName',
+        'workerId',
+        'nationality',
+        'occupation',
+        'gender',
+        'birthDate',
+        'facilitySectionTitle',
+        'facilityNumber',
+        'facilityName'
+      ];
+
+      return form is map &&
+             form.size() > 0 &&
+             hasOnlyAllowedFields(form, allowedFormFields) &&
+             isValidOptionalString(form, 'decisionTitle', 0, 500) &&
+             isValidOptionalString(form, 'resultTitle', 0, 500) &&
+             isValidOptionalString(form, 'resultSubtitle', 0, 500) &&
+             isValidOptionalString(form, 'confirmText1', 0, 500) &&
+             isValidOptionalString(form, 'confirmText2', 0, 500) &&
+             isValidOptionalString(form, 'permitSectionTitle', 0, 500) &&
+             isValidOptionalString(form, 'permitNumber', 0, 500) &&
+             isValidOptionalString(form, 'permitType', 0, 500) &&
+             isValidOptionalString(form, 'startDate', 0, 500) &&
+             isValidOptionalString(form, 'endDate', 0, 500) &&
+             isValidOptionalString(form, 'workerSectionTitle', 0, 500) &&
+             isValidOptionalString(form, 'workerName', 0, 500) &&
+             isValidOptionalString(form, 'workerId', 0, 500) &&
+             isValidOptionalString(form, 'nationality', 0, 500) &&
+             isValidOptionalString(form, 'occupation', 0, 500) &&
+             isValidOptionalString(form, 'gender', 0, 500) &&
+             isValidOptionalString(form, 'birthDate', 0, 500) &&
+             isValidOptionalString(form, 'facilitySectionTitle', 0, 500) &&
+             isValidOptionalString(form, 'facilityNumber', 0, 500) &&
+             isValidOptionalString(form, 'facilityName', 0, 500);
+    }
+
+    // Validate a notice document in /notices/{noticeId} on both create and update
+    function isValidNotice(data, noticeId) {
+      let requiredFields = [
+        'id',
+        'status',
+        'permitNumber',
+        'token',
+        'shareUrl',
+        'ownerEmail',
+        'form',
+        'updatedAt',
+        'createdAt'
+      ];
+
+      let allowedFields = [
+        'id',
+        'status',
+        'permitNumber',
+        'token',
+        'shareUrl',
+        'ownerEmail',
+        'form',
+        'updatedAt',
+        'createdAt',
+        'driveFileId',
+        'driveFolderId',
+        'driveFileUrl',
+        'driveFileName',
+        'syncedAt'
+      ];
+
+      return hasRequiredFields(data, requiredFields) &&
+             hasOnlyAllowedFields(data, allowedFields) &&
+             isValidBoundedString(data.id, 1, 64) &&
+             data.id == noticeId &&
+             data.status is string &&
+             data.status in ['valid', 'invalid'] &&
+             isValidBoundedString(data.permitNumber, 1, 64) &&
+             isValidBoundedString(data.token, 1, 8192) &&
+             isValidShareUrl(data.shareUrl) &&
+             isValidAdminOwnerEmail(data.ownerEmail) &&
+             isValidNoticeForm(data.form) &&
+             isValidTimestampOrString(data.updatedAt, 64) &&
+             isValidTimestampOrString(data.createdAt, 64) &&
+             isValidOptionalString(data, 'driveFileId', 0, 256) &&
+             isValidOptionalString(data, 'driveFolderId', 0, 256) &&
+             isValidOptionalUrl(data, 'driveFileUrl', 512) &&
+             isValidOptionalString(data, 'driveFileName', 0, 256) &&
+             isValidOptionalString(data, 'syncedAt', 0, 64);
+    }
+
+    // Validate Google Drive configuration in /settings/googleDrive
+    function isValidDriveSettings(data) {
+      let requiredAndAllowedFields = [
+        'folderId',
+        'folderName',
+        'folderUrl',
+        'ownerEmail',
+        'updatedAt'
+      ];
+
+      return hasRequiredFields(data, requiredAndAllowedFields) &&
+             hasOnlyAllowedFields(data, requiredAndAllowedFields) &&
+             isValidBoundedString(data.folderId, 1, 256) &&
+             isValidBoundedString(data.folderName, 1, 128) &&
+             isValidBoundedString(data.folderUrl, 1, 512) &&
+             isValidUrl(data.folderUrl) &&
+             isValidAdminOwnerEmail(data.ownerEmail) &&
+             isValidTimestampOrString(data.updatedAt, 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Admin-only notices registry
+    match /notices/{noticeId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidNotice(request.resource.data, noticeId);
+      allow update: if isAdmin() &&
+                       isValidNotice(request.resource.data, noticeId) &&
+                       areImmutableFieldsUnchanged(['id', 'ownerEmail', 'createdAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Admin-only singleton Google Drive settings document
+    match /settings/{settingId} {
+      allow read: if isAdmin() && settingId == 'googleDrive';
+      allow create: if isAdmin() &&
+                       settingId == 'googleDrive' &&
+                       isValidDriveSettings(request.resource.data);
+      allow update: if isAdmin() &&
+                       settingId == 'googleDrive' &&
+                       isValidDriveSettings(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['ownerEmail']);
+      allow delete: if false;
+    }
+
+    // Catch-all default deny for all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

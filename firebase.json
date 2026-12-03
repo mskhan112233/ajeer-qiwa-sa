@@ -1,4 +1,21 @@
 {
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Ajeer Notice Verification",
+        "supportEmail": "ajeerqiwaksa9102@gmail.com",
+        "authorizedRedirectUris": [
+          "https://ajeer-qiwa-sa-b4d2e.firebaseapp.com/__/auth/handler",
+          "https://ajeer-qiwa-sa-b4d2e.web.app/__/auth/handler",
+          "http://localhost:3000/__/auth/handler"
+        ]
+      }
+    }
+  },
   "hosting": {
     "public": "out",
     "cleanUrls": true,

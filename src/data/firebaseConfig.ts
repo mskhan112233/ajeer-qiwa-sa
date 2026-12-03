@@ -20,3 +20,12 @@ export const FIREBASE_CONFIG: FirebaseOptions = {
   measurementId:
     process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID ?? "G-87ZET4KFN7",
 };
+
+export const AUTHORIZED_ADMIN_EMAIL = "ajeerqiwaksa9102@gmail.com";
+export const GOOGLE_DRIVE_FOLDER_NAME = "ajeer-qiwa-sa";
+export const GOOGLE_DRIVE_FILE_SCOPE =
+  "https://www.googleapis.com/auth/drive.file";
+export const GOOGLE_DRIVE_API_ENABLE_URL = `https://console.cloud.google.com/apis/library/drive.googleapis.com?project=${FIREBASE_CONFIG.projectId}`;
+export const FIRESTORE_COLLECTION_NOTICES = "notices";
+export const FIRESTORE_COLLECTION_SETTINGS = "settings";
+export const FIRESTORE_DOC_GOOGLE_DRIVE = "googleDrive";

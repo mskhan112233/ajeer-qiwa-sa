@@ -1,0 +1,338 @@
+import {
+  AUTHORIZED_ADMIN_EMAIL,
+  GOOGLE_DRIVE_API_ENABLE_URL,
+  GOOGLE_DRIVE_FOLDER_NAME,
+} from "@/data/firebaseConfig";
+import type {
+  AdminNoticeFormData,
+  DriveFolderConfig,
+} from "@/types/verification";
+import { buildFirestoreNoticeId } from "@/utils/firestoreNotices";
+
+const DRIVE_FILES_API_URL = "https://www.googleapis.com/drive/v3/files";
+const DRIVE_UPLOAD_API_URL = "https://www.googleapis.com/upload/drive/v3/files";
+const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
+
+interface DriveFileApiRecord {
+  id: string;
+  name: string;
+  webViewLink?: string;
+  trashed?: boolean;
+}
+
+interface DriveFilesListResponse {
+  files?: DriveFileApiRecord[];
+}
+
+export class DriveApiError extends Error {
+  readonly status: number;
+  readonly reason?: string;
+  readonly enableApiUrl?: string;
+
+  constructor(
+    message: string,
+    status: number,
+    reason?: string,
+    enableApiUrl?: string
+  ) {
+    super(message);
+    this.name = "DriveApiError";
+    this.status = status;
+    this.reason = reason;
+    this.enableApiUrl = enableApiUrl;
+  }
+}
+
+export interface UploadedDriveNoticeFile {
+  fileId: string;
+  fileName: string;
+  fileUrl: string;
+  folderId: string;
+  syncedAt: string;
+}
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+function buildFolderWebUrl(folderId: string, webViewLink?: string): string {
+  if (webViewLink && /^https?:\/\//.test(webViewLink)) {
+    return webViewLink;
+  }
+  return `https://drive.google.com/drive/folders/${folderId}`;
+}
+
+function buildFileWebUrl(fileId: string, webViewLink?: string): string {
+  if (webViewLink && /^https?:\/\//.test(webViewLink)) {
+    return webViewLink;
+  }
+  return `https://drive.google.com/file/d/${fileId}/view`;
+}
+
+async function parseDriveErrorResponse(response: Response): Promise<DriveApiError> {
+  let rawText = "";
+  try {
+    rawText = await response.text();
+  } catch {
+    return new DriveApiError(
+      `فشل الاتصال بـ Google Drive (HTTP ${response.status}).`,
+      response.status
+    );
+  }
+
+  let apiMessage = rawText;
+  let reason: string | undefined;
+
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string }>;
+      };
+    };
+    apiMessage = parsed.error?.message || rawText;
+    reason = parsed.error?.errors?.[0]?.reason;
+  } catch {
+    // Keep raw text when response body isn't JSON.
+  }
+
+  if (response.status === 401) {
+    return new DriveApiError(
+      "انتهت صلاحية جلسة Google Drive. يرجى الضغط على «إعادة ربط Google Drive» للمتابعة.",
+      401,
+      "authError"
+    );
+  }
+
+  if (
+    response.status === 403 &&
+    (reason === "accessNotConfigured" ||
+      apiMessage.includes("Drive API has not been used") ||
+      apiMessage.includes("disabled"))
+  ) {
+    return new DriveApiError(
+      "خدمة Google Drive API غير مفعّلة بعد في مشروع Google Cloud. فعّلها بنقرة واحدة ثم أعد المزامنة.",
+      403,
+      "accessNotConfigured",
+      GOOGLE_DRIVE_API_ENABLE_URL
+    );
+  }
+
+  return new DriveApiError(
+    `تعذر الحفظ في Google Drive: ${apiMessage || `HTTP ${response.status}`}`,
+    response.status,
+    reason
+  );
+}
+
+/**
+ * Ensures the dedicated `ajeer-qiwa-sa` project folder exists in the authorized Google Drive
+ * account, creating it once if missing.
+ */
+export async function ensureDriveProjectFolder(
+  accessToken: string,
+  preferredFolderId?: string
+): Promise<DriveFolderConfig> {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+  };
+
+  if (preferredFolderId) {
+    const existingRes = await fetch(
+      `${DRIVE_FILES_API_URL}/${encodeURIComponent(preferredFolderId)}?fields=id,name,webViewLink,trashed`,
+      { headers }
+    );
+    if (existingRes.ok) {
+      const existingFolder = (await existingRes.json()) as DriveFileApiRecord;
+      if (existingFolder.id && !existingFolder.trashed) {
+        return {
+          folderId: existingFolder.id,
+          folderName: existingFolder.name || GOOGLE_DRIVE_FOLDER_NAME,
+          folderUrl: buildFolderWebUrl(
+            existingFolder.id,
+            existingFolder.webViewLink
+          ),
+          ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    } else if (existingRes.status === 401) {
+      throw await parseDriveErrorResponse(existingRes);
+    }
+  }
+
+  const queryValue = `name = '${escapeDriveQueryValue(GOOGLE_DRIVE_FOLDER_NAME)}' and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`;
+  const searchParams = new URLSearchParams({
+    q: queryValue,
+    fields: "files(id,name,webViewLink)",
+    spaces: "drive",
+    pageSize: "5",
+  });
+
+  const listRes = await fetch(`${DRIVE_FILES_API_URL}?${searchParams.toString()}`, {
+    headers,
+  });
+
+  if (!listRes.ok) {
+    throw await parseDriveErrorResponse(listRes);
+  }
+
+  const listJson = (await listRes.json()) as DriveFilesListResponse;
+  const matched = listJson.files?.[0];
+  if (matched?.id) {
+    return {
+      folderId: matched.id,
+      folderName: matched.name || GOOGLE_DRIVE_FOLDER_NAME,
+      folderUrl: buildFolderWebUrl(matched.id, matched.webViewLink),
+      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const createRes = await fetch(
+    `${DRIVE_FILES_API_URL}?fields=id,name,webViewLink`,
+    {
+      method: "POST",
+      headers: {
+        ...headers,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({
+        name: GOOGLE_DRIVE_FOLDER_NAME,
+        mimeType: FOLDER_MIME_TYPE,
+        description:
+          "Ajeer Qiwa SA Verification Notice Backup Folder (ajeer-qiwa-sa-b4d2e)",
+      }),
+    }
+  );
+
+  if (!createRes.ok) {
+    throw await parseDriveErrorResponse(createRes);
+  }
+
+  const created = (await createRes.json()) as DriveFileApiRecord;
+  return {
+    folderId: created.id,
+    folderName: created.name || GOOGLE_DRIVE_FOLDER_NAME,
+    folderUrl: buildFolderWebUrl(created.id, created.webViewLink),
+    ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Creates or updates a formatted JSON backup file for a saved verification notice inside
+ * the `ajeer-qiwa-sa` Google Drive folder.
+ */
+export async function upsertNoticeInGoogleDrive(params: {
+  accessToken: string;
+  folderId: string;
+  formData: AdminNoticeFormData;
+  token: string;
+  shareUrl: string;
+  existingFileId?: string;
+}): Promise<UploadedDriveNoticeFile> {
+  const { accessToken, folderId, formData, token, shareUrl, existingFileId } =
+    params;
+  const permitNumber = formData.permitNumber.trim() || "permit";
+  const noticeId = buildFirestoreNoticeId(token, permitNumber);
+  const fileName = `ajeer-${noticeId}.json`;
+  const syncedAt = new Date().toISOString();
+
+  const filePayload = JSON.stringify(
+    {
+      id: noticeId,
+      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      permitNumber,
+      status: formData.state,
+      shareUrl,
+      token,
+      driveFolderId: folderId,
+      syncedAt,
+      noticeData: formData,
+    },
+    null,
+    2
+  );
+
+  let targetFileId = existingFileId;
+  if (!targetFileId) {
+    const searchQuery = `name = '${escapeDriveQueryValue(fileName)}' and '${escapeDriveQueryValue(folderId)}' in parents and trashed = false`;
+    const searchParams = new URLSearchParams({
+      q: searchQuery,
+      fields: "files(id,name,webViewLink)",
+      spaces: "drive",
+      pageSize: "1",
+    });
+
+    const findRes = await fetch(
+      `${DRIVE_FILES_API_URL}?${searchParams.toString()}`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
+    );
+
+    if (!findRes.ok) {
+      throw await parseDriveErrorResponse(findRes);
+    }
+
+    const foundJson = (await findRes.json()) as DriveFilesListResponse;
+    targetFileId = foundJson.files?.[0]?.id;
+  }
+
+  const sendUpload = async (fileIdToPatch?: string): Promise<Response> => {
+    const metadata = fileIdToPatch
+      ? {
+          name: fileName,
+          mimeType: "application/json",
+        }
+      : {
+          name: fileName,
+          mimeType: "application/json",
+          parents: [folderId],
+        };
+
+    const boundary = `ajeer_drive_boundary_${Date.now()}`;
+    const multipartBody =
+      `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `${JSON.stringify(metadata)}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `${filePayload}\r\n` +
+      `--${boundary}--`;
+
+    const uploadUrl = fileIdToPatch
+      ? `${DRIVE_UPLOAD_API_URL}/${encodeURIComponent(fileIdToPatch)}?uploadType=multipart&fields=id,name,webViewLink`
+      : `${DRIVE_UPLOAD_API_URL}?uploadType=multipart&fields=id,name,webViewLink`;
+
+    return fetch(uploadUrl, {
+      method: fileIdToPatch ? "PATCH" : "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    });
+  };
+
+  let uploadRes = await sendUpload(targetFileId);
+  if (!uploadRes.ok && targetFileId && uploadRes.status === 404) {
+    uploadRes = await sendUpload(undefined);
+  }
+
+  if (!uploadRes.ok) {
+    throw await parseDriveErrorResponse(uploadRes);
+  }
+
+  const uploaded = (await uploadRes.json()) as DriveFileApiRecord;
+  return {
+    fileId: uploaded.id,
+    fileName: uploaded.name || fileName,
+    fileUrl: buildFileWebUrl(uploaded.id, uploaded.webViewLink),
+    folderId,
+    syncedAt,
+  };
+}

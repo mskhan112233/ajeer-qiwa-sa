@@ -702,3 +702,135 @@
     text-align: right;
   }
 }
+
+/* Cloud Sync Card (Google Drive + Firebase Firestore) */
+.adminCloudBadge {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.adminCloudBadge--connected {
+  background: #ecfdf5;
+  color: #176747;
+  border: 1px solid #a7f3d0;
+}
+
+.adminCloudBadge--partial {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.adminCloudBadge--idle {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+
+.adminCloudMeta {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.adminCloudMeta__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.adminCloudMeta__label {
+  color: #475569;
+  font-weight: 600;
+}
+
+.adminCloudMeta__value {
+  color: #1f2548;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.adminCloudFolderLink {
+  color: #176747;
+  font-weight: 700;
+  text-decoration: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.adminCloudFolderLink:hover {
+  text-decoration: underline;
+}
+
+.adminCloudActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adminCloudAlert {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.adminCloudAlert--success {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #176747;
+}
+
+.adminCloudAlert--warning {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.adminCloudAlert--error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #9f2f23;
+}
+
+.adminCloudAlert--connecting,
+.adminCloudAlert--syncing {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+
+.adminCloudAlert__link {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  align-self: flex-start;
+}
+
+.adminCloudListWrap {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.adminCloudListWrap__title {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #1f2548;
+}
