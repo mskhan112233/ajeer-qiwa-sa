@@ -44,116 +44,83 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
   } = useAdminNoticeBuilder(initialToken);
 
   const { syncNoticeToCloud, syncStatus } = useCloudStorageSync();
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [savePopup, setSavePopup] = useState<SavePopupData>({
     isOpen: false,
-    isSaving: false,
-    permitNumber: "",
-    workerName: "",
     token: "",
     shareUrl: "",
-    savedRecord: null,
+    hasFirestore: false,
+    hasDrive: false,
   });
 
   const savedPageHref = initialToken
     ? `/notice-verification/${initialToken}/next/saved`
     : "/next/saved";
-  const connectPageHref = initialToken
-    ? `/notice-verification/${initialToken}/next/connect`
-    : "/next/connect";
 
-  const executeCloudSyncForPopup = (params: {
-    tokenSnapshot: string;
-    shareUrlSnapshot: string;
-    targetSnapshot: typeof editingTarget;
-    requireInteractiveAuth: boolean;
-  }) => {
-    void syncNoticeToCloud({
-      formData,
-      token: params.tokenSnapshot,
-      shareUrl: params.shareUrlSnapshot,
-      existingTarget: params.targetSnapshot,
-      requireInteractiveAuth: params.requireInteractiveAuth,
-    })
-      .then((savedRecord) => {
-        setSavePopup((prev) =>
-          prev.token === params.tokenSnapshot
-            ? {
-                ...prev,
-                isSaving: false,
-                savedRecord: savedRecord ?? prev.savedRecord ?? null,
-              }
-            : prev
-        );
+  const handleSaveAndSync = async () => {
+    if (isSubmitting) {
+      return;
+    }
 
-        if (savedRecord && params.targetSnapshot) {
-          const nextTarget = {
-            cloudNoticeId: savedRecord.id,
-            driveFileId: savedRecord.driveFileId,
-            driveFolderId: savedRecord.driveFolderId,
-            driveAccountEmail: savedRecord.driveAccountEmail,
-            localItemId: params.targetSnapshot.localItemId,
-            originalToken: savedRecord.token,
-            formData: savedRecord.form,
-          };
-          setEditingTarget(nextTarget);
-          savePendingEditTarget(nextTarget);
-        }
-      })
-      .catch(() => {
-        setSavePopup((prev) =>
-          prev.token === params.tokenSnapshot
-            ? {
-                ...prev,
-                isSaving: false,
-                savedRecord: prev.savedRecord ?? null,
-              }
-            : prev
-        );
-      });
-  };
-
-  const handleSaveAndSync = () => {
     const targetSnapshot = editingTarget;
     const tokenSnapshot = token;
     const shareUrlSnapshot = fullShareUrl;
-    const permitSnapshot = formData.permitNumber.trim() || "-";
-    const workerSnapshot = formData.workerName.trim() || "-";
 
+    setIsSubmitting(true);
     saveCurrentToHistory();
-    setSavePopup({
-      isOpen: true,
-      isSaving: true,
-      permitNumber: permitSnapshot,
-      workerName: workerSnapshot,
-      token: tokenSnapshot,
-      shareUrl: shareUrlSnapshot,
-      savedRecord: null,
-    });
 
-    executeCloudSyncForPopup({
-      tokenSnapshot,
-      shareUrlSnapshot,
-      targetSnapshot,
-      requireInteractiveAuth: false,
-    });
-  };
+    try {
+      const savedRecord = await syncNoticeToCloud({
+        formData,
+        token: tokenSnapshot,
+        shareUrl: shareUrlSnapshot,
+        existingTarget: targetSnapshot,
+        requireInteractiveAuth: false,
+      });
 
-  const handleSyncPopupToCloud = () => {
-    const tokenSnapshot = savePopup.token || token;
-    const shareUrlSnapshot = savePopup.shareUrl || fullShareUrl;
-    const targetSnapshot = editingTarget;
+      const hasFirestore = Boolean(
+        savedRecord &&
+          (savedRecord.storageSource === "both" ||
+            savedRecord.storageSource === "firebase")
+      );
+      const hasDrive = Boolean(
+        savedRecord &&
+          (savedRecord.storageSource === "both" ||
+            savedRecord.storageSource === "drive")
+      );
 
-    setSavePopup((prev) => ({
-      ...prev,
-      isSaving: true,
-    }));
+      if (savedRecord && targetSnapshot) {
+        const nextTarget = {
+          cloudNoticeId: savedRecord.id,
+          driveFileId: savedRecord.driveFileId,
+          driveFolderId: savedRecord.driveFolderId,
+          driveAccountEmail: savedRecord.driveAccountEmail,
+          localItemId: targetSnapshot.localItemId,
+          originalToken: savedRecord.token,
+          formData: savedRecord.form,
+        };
+        setEditingTarget(nextTarget);
+        savePendingEditTarget(nextTarget);
+      }
 
-    executeCloudSyncForPopup({
-      tokenSnapshot,
-      shareUrlSnapshot,
-      targetSnapshot,
-      requireInteractiveAuth: true,
-    });
+      setSavePopup({
+        isOpen: true,
+        token: tokenSnapshot,
+        shareUrl: shareUrlSnapshot,
+        hasFirestore,
+        hasDrive,
+      });
+    } catch {
+      setSavePopup({
+        isOpen: true,
+        token: tokenSnapshot,
+        shareUrl: shareUrlSnapshot,
+        hasFirestore: false,
+        hasDrive: false,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -225,7 +192,7 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
             className="adminFormColumn"
             onSubmit={(event) => {
               event.preventDefault();
-              handleSaveAndSync();
+              void handleSaveAndSync();
             }}
           >
             {/* Card 1: Status & Message */}
@@ -470,8 +437,16 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
               ) : null}
 
               <div className="adminFormActions">
-                <button type="submit" className="adminBtn adminBtn--primary">
-                  {editingTarget ? "حفظ التعديلات" : ADMIN_COPY.generateLinkLabel}
+                <button
+                  type="submit"
+                  className="adminBtn adminBtn--primary"
+                  disabled={isSubmitting}
+                >
+                  {isSubmitting
+                    ? "جاري الحفظ..."
+                    : editingTarget
+                      ? "حفظ التعديلات"
+                      : ADMIN_COPY.generateLinkLabel}
                 </button>
 
                 <button
@@ -511,10 +486,8 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
       <AdminSaveSuccessModal
         popup={savePopup}
         savedPageHref={savedPageHref}
-        connectPageHref={connectPageHref}
         isCopied={copiedId === "popup"}
         onCopy={() => void copyShareUrl(savePopup.token, "popup")}
-        onSyncNow={handleSyncPopupToCloud}
         onClose={() => setSavePopup((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>

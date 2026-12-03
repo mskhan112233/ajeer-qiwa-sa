@@ -114,18 +114,18 @@ export function useNoticeVerification(token?: string): {
       }
     })();
 
-    if (targetNoticeId.length >= 16 || hasFirebaseSession) {
-      const candidateIds = [targetNoticeId];
-      if (!tokenPreview.nid && tokenPreview.id?.trim()) {
-        const stripped = tokenPreview.id.trim();
-        for (const fallbackHint of [`TQ${stripped}`, "permit"]) {
-          const altId = buildFirestoreNoticeId(effectiveToken, fallbackHint);
-          if (altId.length >= 16 && !candidateIds.includes(altId)) {
-            candidateIds.push(altId);
-          }
+    const candidateIds = [targetNoticeId];
+    if (!tokenPreview.nid && tokenPreview.id?.trim()) {
+      const stripped = tokenPreview.id.trim();
+      for (const fallbackHint of [`TQ${stripped}`, "permit"]) {
+        const altId = buildFirestoreNoticeId(effectiveToken, fallbackHint);
+        if (altId.length >= 16 && !candidateIds.includes(altId)) {
+          candidateIds.push(altId);
         }
       }
+    }
 
+    if (targetNoticeId.length >= 16 || hasFirebaseSession) {
       void (async () => {
         for (const candidateId of candidateIds) {
           const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
@@ -158,12 +158,17 @@ export function useNoticeVerification(token?: string): {
                 )
               ).folderId;
 
-          const backup = await findNoticeBackupByNoticeIdInDrive(
-            session.accessToken,
-            folderId,
-            targetNoticeId
-          );
-          applyRemoteForm(backup?.noticeData, backup?.syncedAt || "");
+          for (const candidateId of candidateIds) {
+            const backup = await findNoticeBackupByNoticeIdInDrive(
+              session.accessToken,
+              folderId,
+              candidateId
+            );
+            if (backup?.noticeData) {
+              applyRemoteForm(backup.noticeData, backup.syncedAt || "");
+              return;
+            }
+          }
         })().catch(() => undefined);
       }
     }

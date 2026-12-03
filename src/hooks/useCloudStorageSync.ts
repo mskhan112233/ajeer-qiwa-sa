@@ -1244,6 +1244,15 @@ export function useCloudStorageSync() {
       let candidateAccounts = buildCandidateDriveAccounts(
         driveAccountsRef.current
       );
+      if (currentUser && candidateAccounts.length === 0) {
+        const remoteAccounts = await fetchDriveAccountsFromFirestore().catch(
+          () => []
+        );
+        candidateAccounts = buildCandidateDriveAccounts(remoteAccounts);
+        if (candidateAccounts.length > 0) {
+          updateDriveAccountsState(candidateAccounts);
+        }
+      }
       const hasAnyDriveToken = listActiveDriveSessionEntries().length > 0;
 
       const permitNumber = params.formData.permitNumber.trim() || "permit";
@@ -1610,6 +1619,12 @@ export function useCloudStorageSync() {
           updatedAt: new Date().toISOString(),
         });
 
+        const firestoreOnlyRecord: SyncedNoticeRecord = {
+          ...firestoreRecord,
+          storageSource: "firebase",
+        };
+        mergeAndCacheNotices([firestoreOnlyRecord]);
+
         const lastDriveError = driveOutcome?.lastDriveError;
         const skippedReauth = driveOutcome?.skippedReauthEmails ?? [];
         const failedEmails = driveOutcome?.failoverFromEmails ?? [];
@@ -1634,16 +1649,16 @@ export function useCloudStorageSync() {
         } else if (skippedReauth.length > 0) {
           setStatus({
             phase: "success",
-            message: `تم حفظ التصريح (${firestoreRecord.permitNumber}) في Firebase بنجاح.`,
+            message: `تم حفظ التصريح (${firestoreOnlyRecord.permitNumber}) في Firebase بنجاح.`,
           });
         } else {
           setStatus({
             phase: "success",
-            message: `تم حفظ التصريح (${firestoreRecord.permitNumber}) في Firebase بنجاح.`,
+            message: `تم حفظ التصريح (${firestoreOnlyRecord.permitNumber}) في Firebase بنجاح.`,
           });
         }
 
-        return firestoreRecord;
+        return firestoreOnlyRecord;
       }
 
       upsertPendingSyncRecord({

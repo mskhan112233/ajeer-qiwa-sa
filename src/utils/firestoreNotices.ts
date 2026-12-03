@@ -383,8 +383,11 @@ export async function saveNoticeToFirestore(
   const createdAt = existingData
     ? normalizeTimestampString(existingData.createdAt)
     : nowIso;
+  const createdAtForWrite: unknown = existingData?.createdAt ?? nowIso;
 
-  const payload: FirestoreNoticePayload = {
+  const payload: Omit<FirestoreNoticePayload, "createdAt"> & {
+    createdAt: unknown;
+  } = {
     id: noticeId,
     status: input.formData.state,
     permitNumber,
@@ -392,7 +395,7 @@ export async function saveNoticeToFirestore(
     shareUrl: clampString(input.shareUrl, 8500),
     ownerEmail: AUTHORIZED_ADMIN_EMAIL,
     form: mapAdminFormToFirestore(input.formData),
-    createdAt,
+    createdAt: createdAtForWrite,
     updatedAt: nowIso,
   };
 

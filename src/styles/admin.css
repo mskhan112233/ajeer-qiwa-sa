@@ -1613,23 +1613,40 @@
   gap: 8px;
 }
 
-.adminSavePopup__connectHint {
-  padding-top: 2px;
+.adminSavePopup__header--centered {
+  justify-content: center;
+}
+
+.adminSavePopup__title--centered {
   text-align: center;
 }
 
-.adminSavePopup__warningBox {
-  background: #fffbeb;
-  border: 1px solid #fcd34d;
-  color: #92400e;
-  border-radius: 10px;
-  padding: 10px 12px;
-  font-size: 13px;
-  line-height: 1.55;
-  font-weight: 600;
+.adminSavePopup__redList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.adminSavePopup__syncBtn {
-  width: 100%;
+.adminSavePopup__redLine {
+  margin: 0;
+  color: #dc2626;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.45;
+}
+
+.adminSavePopup__actions--two {
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.adminSavePopup__actions--two > .adminBtn {
+  flex: 1 1 180px;
   justify-content: center;
 }
