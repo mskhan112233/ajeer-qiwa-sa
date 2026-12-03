@@ -1219,6 +1219,10 @@
   border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #1f2548;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: all 0.16s ease;
 }
 

@@ -101,18 +101,14 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
     ? `/notice-verification/${initialToken}/next`
     : "/next";
 
-  const handleEdit = (item: CombinedSavedLinkItem) => {
-    const target: NoticeEditTarget = {
-      cloudNoticeId: item.cloudRecord?.id,
-      driveFileId: item.cloudRecord?.driveFileId,
-      driveFolderId: item.cloudRecord?.driveFolderId,
-      driveAccountEmail: item.cloudRecord?.driveAccountEmail,
-      localItemId: item.localItem?.id,
-      originalToken: item.token,
-    };
-    savePendingEditTarget(target);
-    window.location.assign(`/notice-verification/${item.token}/next`);
-  };
+  const buildEditTarget = (item: CombinedSavedLinkItem): NoticeEditTarget => ({
+    cloudNoticeId: item.cloudRecord?.id,
+    driveFileId: item.cloudRecord?.driveFileId,
+    driveFolderId: item.cloudRecord?.driveFolderId,
+    driveAccountEmail: item.cloudRecord?.driveAccountEmail,
+    localItemId: item.localItem?.id,
+    originalToken: item.token,
+  });
 
   const handleDelete = async (item: CombinedSavedLinkItem) => {
     setDeletingKey(item.key);
@@ -301,14 +297,20 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
                     </div>
 
                     <div className="adminSavedCard__actions">
-                      <button
-                        type="button"
+                      <a
+                        href={`/notice-verification/${item.token}/next`}
                         className="adminSavedActionBtn adminSavedActionBtn--edit"
-                        disabled={isDeleting}
-                        onClick={() => handleEdit(item)}
+                        aria-disabled={isDeleting}
+                        onClick={(event) => {
+                          if (isDeleting) {
+                            event.preventDefault();
+                            return;
+                          }
+                          savePendingEditTarget(buildEditTarget(item));
+                        }}
                       >
                         تعديل
-                      </button>
+                      </a>
 
                       <button
                         type="button"
