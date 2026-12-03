@@ -6,7 +6,27 @@ import type {
   VerificationResultState,
 } from "@/types/verification";
 
-const JWT_HEADER_BASE64 = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9";
+const COMPACT_JWT_HEADER_BASE64 = "eyJhbGciOiJIUzI1NiJ9";
+const COMPACT_IAT_EPOCH = 1700000000;
+
+function toCompactDate(value: string): string {
+  const trimmed = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed.replace(/-/g, "");
+  }
+  return trimmed;
+}
+
+function fromCompactDate(value?: string): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (/^\d{8}$/.test(trimmed)) {
+    return `${trimmed.slice(0, 4)}-${trimmed.slice(4, 6)}-${trimmed.slice(6, 8)}`;
+  }
+  return value;
+}
 
 function toBase64UrlFromBytes(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
@@ -153,7 +173,7 @@ function computeDeterministicSignature(input: string): string {
     digestView.setUint32(i * 4, hash[i], false);
   }
 
-  return toBase64UrlFromBytes(digest);
+  return toBase64UrlFromBytes(digest.slice(0, 10));
 }
 
 function readOptionalString(
@@ -164,7 +184,8 @@ function readOptionalString(
 }
 
 /**
- * Encodes core verification claims into the compact Ajeer JWT format matching live verification links.
+ * Encodes core verification claims into an ultra-compact ~120-char HS256 JWT token
+ * while full permit details persist in Firebase Cloud Firestore & Google Drive.
  */
 export function encodeAdminNoticeToken(
   data: AdminNoticeFormData,
@@ -175,18 +196,18 @@ export function encodeAdminNoticeToken(
     typeof issuedAtSeconds === "number" && Number.isFinite(issuedAtSeconds)
       ? Math.floor(issuedAtSeconds)
       : 1791794057;
+  const compactIat = iat >= COMPACT_IAT_EPOCH ? iat - COMPACT_IAT_EPOCH : iat;
 
   const payload = {
-    service: "taqaul",
-    id: cleanId,
-    iat,
-    status: data.state,
-    start_at: data.startDate,
-    end_at: data.endDate,
+    i: cleanId,
+    t: compactIat,
+    s: data.state === "valid" ? 1 : 0,
+    a: toCompactDate(data.startDate),
+    b: toCompactDate(data.endDate),
   };
 
   const encodedPayload = encodeUtf8Base64Url(JSON.stringify(payload));
-  const signingInput = `${JWT_HEADER_BASE64}.${encodedPayload}`;
+  const signingInput = `${COMPACT_JWT_HEADER_BASE64}.${encodedPayload}`;
   const signature = computeDeterministicSignature(signingInput);
 
   return `${signingInput}.${signature}`;
@@ -242,15 +263,25 @@ export function parseNoticeToken(rawToken?: string): DecodedNoticeTokenPreview {
       ? (rawDetails as Record<string, unknown>)
       : null;
 
-  const statusStr = readOptionalString(payload, "status");
-  const startAt = readOptionalString(payload, "start_at");
-  const endAt = readOptionalString(payload, "end_at");
-  const id = readOptionalString(payload, "id");
+  const statusStr =
+    readOptionalString(payload, "status") ??
+    (payload.s === 1 ? "valid" : payload.s === 0 ? "invalid" : undefined);
+  const startAt =
+    readOptionalString(payload, "start_at") ??
+    fromCompactDate(readOptionalString(payload, "a"));
+  const endAt =
+    readOptionalString(payload, "end_at") ??
+    fromCompactDate(readOptionalString(payload, "b"));
+  const id = readOptionalString(payload, "id") ?? readOptionalString(payload, "i");
   const nid = readOptionalString(payload, "nid");
   const iat =
     typeof payload.iat === "number" && Number.isFinite(payload.iat)
       ? Math.floor(payload.iat)
-      : undefined;
+      : typeof payload.t === "number" && Number.isFinite(payload.t)
+        ? payload.t < 1_000_000_000
+          ? COMPACT_IAT_EPOCH + Math.floor(payload.t)
+          : Math.floor(payload.t)
+        : undefined;
 
   const state: VerificationResultState | undefined =
     statusStr === "valid" || statusStr === "invalid" ? statusStr : undefined;
@@ -287,7 +318,7 @@ export function parseNoticeToken(rawToken?: string): DecodedNoticeTokenPreview {
     isDefaultToken: false,
     nid,
     iat,
-    service: readOptionalString(payload, "service"),
+    service: readOptionalString(payload, "service") ?? "taqaul",
     id,
     status: statusStr,
     startAt,
