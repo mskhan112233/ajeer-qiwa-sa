@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { AdminCloudSyncCard } from "@/components/admin/AdminCloudSyncCard";
 import { AdminFieldInput } from "@/components/admin/AdminFieldInput";
 import { AdminGeneratedLinkCard } from "@/components/admin/AdminGeneratedLinkCard";
 import { AdminLivePreview } from "@/components/admin/AdminLivePreview";
@@ -38,28 +37,15 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     clearHistory,
   } = useAdminNoticeBuilder(initialToken);
 
-  const {
-    authorizedEmail,
-    isAuthReady,
-    isConnected,
-    hasDriveSession,
-    adminEmail,
-    driveFolder,
-    cloudNotices,
-    syncStatus,
-    connectGoogleDrive,
-    disconnectAdmin,
-    syncNoticeToCloud,
-    deleteCloudNotice,
-  } = useCloudStorageSync();
+  const { syncNoticeToCloud } = useCloudStorageSync();
 
-  const handleSaveAndSync = (requireInteractiveAuth: boolean) => {
+  const handleSaveAndSync = () => {
     saveCurrentToHistory();
     void syncNoticeToCloud({
       formData,
       token,
       shareUrl: fullShareUrl,
-      requireInteractiveAuth,
+      requireInteractiveAuth: false,
     });
   };
 
@@ -110,7 +96,7 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
             className="adminFormColumn"
             onSubmit={(event) => {
               event.preventDefault();
-              handleSaveAndSync(false);
+              handleSaveAndSync();
             }}
           >
             {/* Card 1: Status & Message */}
@@ -345,14 +331,6 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
 
                 <button
                   type="button"
-                  className="adminBtn adminBtn--navy"
-                  onClick={() => handleSaveAndSync(true)}
-                >
-                  حفظ في Drive و Firebase
-                </button>
-
-                <button
-                  type="button"
                   className="adminBtn adminBtn--outline"
                   onClick={resetDefaults}
                 >
@@ -375,26 +353,6 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
               relativePath={relativePath}
               isCopied={copiedId === "main"}
               onCopy={() => void copyShareUrl(undefined, "main")}
-            />
-
-            <AdminCloudSyncCard
-              authorizedEmail={authorizedEmail}
-              isAuthReady={isAuthReady}
-              isConnected={isConnected}
-              hasDriveSession={hasDriveSession}
-              adminEmail={adminEmail}
-              driveFolder={driveFolder}
-              cloudNotices={cloudNotices}
-              syncStatus={syncStatus}
-              copiedId={copiedId}
-              onConnect={() => void connectGoogleDrive()}
-              onDisconnect={() => void disconnectAdmin()}
-              onSyncCurrent={() => handleSaveAndSync(true)}
-              onCopyItem={(itemToken, itemId) =>
-                void copyShareUrl(itemToken, itemId)
-              }
-              onLoadItem={loadHistoryToken}
-              onDeleteItem={(id) => void deleteCloudNotice(id)}
             />
 
             <AdminLivePreview content={previewContent} />

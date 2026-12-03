@@ -26,6 +26,9 @@ export const GOOGLE_DRIVE_FOLDER_NAME = "ajeer-qiwa-sa";
 export const GOOGLE_DRIVE_FILE_SCOPE =
   "https://www.googleapis.com/auth/drive.file";
 export const GOOGLE_DRIVE_API_ENABLE_URL = `https://console.cloud.google.com/apis/library/drive.googleapis.com?project=${FIREBASE_CONFIG.projectId}`;
+export const GOOGLE_OAUTH_AUDIENCE_URL = `https://console.cloud.google.com/auth/audience?project=${FIREBASE_CONFIG.projectId}`;
 export const FIRESTORE_COLLECTION_NOTICES = "notices";
 export const FIRESTORE_COLLECTION_SETTINGS = "settings";
+export const FIRESTORE_COLLECTION_DRIVE_ACCOUNTS = "driveAccounts";
 export const FIRESTORE_DOC_GOOGLE_DRIVE = "googleDrive";
+export const DRIVE_QUOTA_MIN_FREE_BYTES = 1024 * 1024; // 1 MB safety threshold before failover

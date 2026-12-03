@@ -11,12 +11,16 @@ import {
 } from "firebase/firestore";
 import {
   AUTHORIZED_ADMIN_EMAIL,
+  FIRESTORE_COLLECTION_DRIVE_ACCOUNTS,
   FIRESTORE_COLLECTION_NOTICES,
   FIRESTORE_COLLECTION_SETTINGS,
   FIRESTORE_DOC_GOOGLE_DRIVE,
+  GOOGLE_DRIVE_FOLDER_NAME,
 } from "@/data/firebaseConfig";
 import type {
   AdminNoticeFormData,
+  DriveAccountEntry,
+  DriveAccountStatus,
   DriveFolderConfig,
   SyncedNoticeRecord,
   VerificationResultState,
@@ -60,6 +64,7 @@ interface FirestoreNoticePayload {
   driveFolderId?: string;
   driveFileUrl?: string;
   driveFileName?: string;
+  driveAccountEmail?: string;
   syncedAt?: string;
 }
 
@@ -88,6 +93,17 @@ export function buildFirestoreNoticeId(
     .slice(0, 32);
   const prefix = slug || "notice";
   return `${prefix}_${hexHash}`.slice(0, 64);
+}
+
+/**
+ * Builds a deterministic Firestore-safe account ID from an email address.
+ */
+export function buildDriveAccountId(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "_")
+    .slice(0, 128);
 }
 
 function mapAdminFormToFirestore(form: AdminNoticeFormData): FirestoreFormMap {
@@ -160,7 +176,7 @@ function normalizeTimestampString(value: unknown): string {
 }
 
 /**
- * Persists the Google Drive project folder metadata in `/settings/googleDrive`.
+ * Persists the active Google Drive folder metadata in `/settings/googleDrive`.
  */
 export async function saveDriveFolderSettings(
   config: DriveFolderConfig
@@ -182,7 +198,7 @@ export async function saveDriveFolderSettings(
 }
 
 /**
- * Loads the persisted Google Drive project folder metadata from `/settings/googleDrive`.
+ * Loads the persisted active Google Drive folder metadata from `/settings/googleDrive`.
  */
 export async function loadDriveFolderSettings(): Promise<DriveFolderConfig | null> {
   const db = getFirebaseFirestore();
@@ -217,6 +233,110 @@ export async function loadDriveFolderSettings(): Promise<DriveFolderConfig | nul
   };
 }
 
+/**
+ * Saves or updates a connected Google Drive account entry in `/driveAccounts/{id}`
+ * while preserving immutable `id`, `email`, `ownerEmail`, and `createdAt`.
+ */
+export async function saveDriveAccountToFirestore(
+  account: Omit<DriveAccountEntry, "createdAt" | "updatedAt"> & {
+    createdAt?: string;
+    updatedAt?: string;
+  }
+): Promise<DriveAccountEntry> {
+  const db = getFirebaseFirestore();
+  const accountId = clampString(account.id, 128);
+  const docRef = doc(db, FIRESTORE_COLLECTION_DRIVE_ACCOUNTS, accountId);
+  const existingSnap = await getDoc(docRef);
+  const nowIso = new Date().toISOString();
+  const existing = existingSnap.exists() ? existingSnap.data() : null;
+
+  const createdAt = existing
+    ? normalizeTimestampString(existing.createdAt)
+    : account.createdAt || nowIso;
+  const normalizedEmail = existing && typeof existing.email === "string"
+    ? existing.email
+    : clampString(account.email.trim().toLowerCase(), 254);
+
+  const payload: DriveAccountEntry = {
+    id: accountId,
+    email: normalizedEmail,
+    priority: Math.max(0, Math.min(1000, Math.round(account.priority))),
+    folderId: clampString(account.folderId, 256),
+    folderName: clampString(
+      account.folderName || GOOGLE_DRIVE_FOLDER_NAME,
+      128
+    ),
+    folderUrl: clampString(account.folderUrl, 512),
+    storageLimitBytes: Math.max(0, Math.round(account.storageLimitBytes)),
+    storageUsageBytes: Math.max(0, Math.round(account.storageUsageBytes)),
+    status: account.status,
+    isPrimary: Boolean(account.isPrimary),
+    ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+    createdAt,
+    updatedAt: nowIso,
+  };
+
+  await setDoc(docRef, payload);
+  return payload;
+}
+
+/**
+ * Lists all configured Google Drive accounts ordered by priority ascending.
+ */
+export async function fetchDriveAccountsFromFirestore(): Promise<
+  DriveAccountEntry[]
+> {
+  const db = getFirebaseFirestore();
+  const accountsQuery = query(
+    collection(db, FIRESTORE_COLLECTION_DRIVE_ACCOUNTS),
+    orderBy("priority", "asc"),
+    limit(50)
+  );
+  const snapshot = await getDocs(accountsQuery);
+
+  return snapshot.docs.map((docSnap) => {
+    const data = docSnap.data();
+    const rawStatus = data.status;
+    const status: DriveAccountStatus =
+      rawStatus === "full" ||
+      rawStatus === "needs_reauth" ||
+      rawStatus === "disabled"
+        ? rawStatus
+        : "active";
+
+    return {
+      id: typeof data.id === "string" ? data.id : docSnap.id,
+      email: typeof data.email === "string" ? data.email : "",
+      priority: typeof data.priority === "number" ? data.priority : 0,
+      folderId: typeof data.folderId === "string" ? data.folderId : "",
+      folderName:
+        typeof data.folderName === "string"
+          ? data.folderName
+          : GOOGLE_DRIVE_FOLDER_NAME,
+      folderUrl: typeof data.folderUrl === "string" ? data.folderUrl : "",
+      storageLimitBytes:
+        typeof data.storageLimitBytes === "number" ? data.storageLimitBytes : 0,
+      storageUsageBytes:
+        typeof data.storageUsageBytes === "number" ? data.storageUsageBytes : 0,
+      status,
+      isPrimary: Boolean(data.isPrimary),
+      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      createdAt: normalizeTimestampString(data.createdAt),
+      updatedAt: normalizeTimestampString(data.updatedAt),
+    };
+  });
+}
+
+/**
+ * Deletes a Google Drive account entry from `/driveAccounts/{accountId}`.
+ */
+export async function deleteDriveAccountFromFirestore(
+  accountId: string
+): Promise<void> {
+  const db = getFirebaseFirestore();
+  await deleteDoc(doc(db, FIRESTORE_COLLECTION_DRIVE_ACCOUNTS, accountId));
+}
+
 export interface SaveNoticeFirestoreInput {
   formData: AdminNoticeFormData;
   token: string;
@@ -225,6 +345,7 @@ export interface SaveNoticeFirestoreInput {
   driveFolderId?: string;
   driveFileUrl?: string;
   driveFileName?: string;
+  driveAccountEmail?: string;
   syncedAt?: string;
 }
 
@@ -282,6 +403,11 @@ export async function saveNoticeToFirestore(
     (typeof existingData?.driveFileName === "string"
       ? existingData.driveFileName
       : "");
+  const resolvedDriveAccountEmail =
+    input.driveAccountEmail ??
+    (typeof existingData?.driveAccountEmail === "string"
+      ? existingData.driveAccountEmail
+      : "");
   const resolvedSyncedAt =
     input.syncedAt ??
     (typeof existingData?.syncedAt === "string" ? existingData.syncedAt : "");
@@ -297,6 +423,9 @@ export async function saveNoticeToFirestore(
   }
   if (resolvedDriveFileName) {
     payload.driveFileName = clampString(resolvedDriveFileName, 256);
+  }
+  if (resolvedDriveAccountEmail) {
+    payload.driveAccountEmail = clampString(resolvedDriveAccountEmail, 254);
   }
   if (resolvedSyncedAt) {
     payload.syncedAt = clampString(resolvedSyncedAt, 64);
@@ -316,6 +445,7 @@ export async function saveNoticeToFirestore(
     driveFolderId: payload.driveFolderId,
     driveFileUrl: payload.driveFileUrl,
     driveFileName: payload.driveFileName,
+    driveAccountEmail: payload.driveAccountEmail,
     syncedAt: payload.syncedAt,
     createdAt,
     updatedAt: nowIso,
@@ -326,7 +456,7 @@ export async function saveNoticeToFirestore(
  * Fetches recent saved verification notices from Cloud Firestore for the authorized admin.
  */
 export async function fetchNoticesFromFirestore(
-  maxItems = 20
+  maxItems = 25
 ): Promise<SyncedNoticeRecord[]> {
   const db = getFirebaseFirestore();
   const noticesQuery = query(
@@ -363,6 +493,10 @@ export async function fetchNoticesFromFirestore(
         typeof data.driveFileUrl === "string" ? data.driveFileUrl : undefined,
       driveFileName:
         typeof data.driveFileName === "string" ? data.driveFileName : undefined,
+      driveAccountEmail:
+        typeof data.driveAccountEmail === "string"
+          ? data.driveAccountEmail
+          : undefined,
       syncedAt: typeof data.syncedAt === "string" ? data.syncedAt : undefined,
       createdAt: normalizeTimestampString(data.createdAt),
       updatedAt: normalizeTimestampString(data.updatedAt),

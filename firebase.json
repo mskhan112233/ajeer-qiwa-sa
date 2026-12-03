@@ -30,6 +30,10 @@
     ],
     "rewrites": [
       {
+        "source": "/notice-verification/*/next/connect",
+        "destination": "/notice-verification/next/connect.html"
+      },
+      {
         "source": "/notice-verification/*/next",
         "destination": "/notice-verification/next.html"
       },

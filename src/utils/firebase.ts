@@ -3,6 +3,8 @@ import { getAnalytics, isSupported, type Analytics } from "firebase/analytics";
 import {
   getAuth,
   GoogleAuthProvider,
+  inMemoryPersistence,
+  setPersistence,
   signInWithPopup,
   signOut,
   type Auth,
@@ -15,16 +17,18 @@ import {
   GOOGLE_DRIVE_FILE_SCOPE,
 } from "@/data/firebaseConfig";
 
-const DRIVE_TOKEN_STORAGE_KEY = "ajeer_drive_oauth_session_v1";
+const DRIVE_SESSIONS_STORAGE_KEY = "ajeer_drive_oauth_sessions_v2";
+const DRIVE_LINKER_APP_NAME = "ajeer-drive-linker";
 const DRIVE_TOKEN_TTL_MS = 50 * 60 * 1000;
 
 let cachedAnalyticsPromise: Promise<Analytics | null> | null = null;
 
 interface StoredDriveSession {
-  email: string;
   accessToken: string;
   expiresAt: number;
 }
+
+type StoredDriveSessionMap = Record<string, StoredDriveSession>;
 
 /**
  * Returns the singleton Firebase App instance without duplicating initialization on HMR.
@@ -34,7 +38,17 @@ export function getFirebaseApp(): FirebaseApp {
 }
 
 /**
- * Returns the singleton Firebase Auth instance.
+ * Returns an isolated ephemeral Firebase App used solely for linking additional Google Drive
+ * accounts without altering the primary `ajeerqiwaksa9102@gmail.com` Firebase Auth session.
+ */
+function getDriveLinkerAuth(): Auth {
+  const existing = getApps().find((app) => app.name === DRIVE_LINKER_APP_NAME);
+  const linkerApp = existing ?? initializeApp(FIREBASE_CONFIG, DRIVE_LINKER_APP_NAME);
+  return getAuth(linkerApp);
+}
+
+/**
+ * Returns the singleton primary Firebase Auth instance.
  */
 export function getFirebaseAuth(): Auth {
   return getAuth(getFirebaseApp());
@@ -48,7 +62,7 @@ export function getFirebaseFirestore(): Firestore {
 }
 
 /**
- * Checks whether an email matches the authorized administrator Google account.
+ * Checks whether an email matches the primary authorized Firebase administrator account.
  */
 export function isAuthorizedAdminEmail(email?: string | null): boolean {
   return (
@@ -57,109 +71,141 @@ export function isAuthorizedAdminEmail(email?: string | null): boolean {
   );
 }
 
+function normalizeEmailKey(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function readSessionMap(): StoredDriveSessionMap {
+  if (typeof window === "undefined") {
+    return {};
+  }
+
+  try {
+    const raw = window.sessionStorage.getItem(DRIVE_SESSIONS_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") {
+      return {};
+    }
+
+    const now = Date.now();
+    const cleaned: StoredDriveSessionMap = {};
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        "accessToken" in entry &&
+        "expiresAt" in entry &&
+        typeof entry.accessToken === "string" &&
+        typeof entry.expiresAt === "number" &&
+        now < entry.expiresAt
+      ) {
+        cleaned[key.toLowerCase()] = {
+          accessToken: entry.accessToken,
+          expiresAt: entry.expiresAt,
+        };
+      }
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionMap(map: StoredDriveSessionMap): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  try {
+    if (Object.keys(map).length === 0) {
+      window.sessionStorage.removeItem(DRIVE_SESSIONS_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(DRIVE_SESSIONS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore sessionStorage quota or privacy restrictions cleanly.
+  }
+}
+
 /**
- * Saves the Google OAuth access token for the active browser session with an expiration window.
+ * Caches a Google Drive OAuth access token for a specific Gmail address.
  */
 export function saveDriveTokenSession(email: string, accessToken: string): void {
-  if (typeof window === "undefined") {
+  const key = normalizeEmailKey(email);
+  if (!key || !accessToken) {
     return;
   }
 
-  try {
-    const payload: StoredDriveSession = {
-      email: email.trim().toLowerCase(),
-      accessToken,
-      expiresAt: Date.now() + DRIVE_TOKEN_TTL_MS,
-    };
-    window.sessionStorage.setItem(
-      DRIVE_TOKEN_STORAGE_KEY,
-      JSON.stringify(payload)
-    );
-  } catch {
-    // Ignore sessionStorage restrictions cleanly.
-  }
+  const map = readSessionMap();
+  map[key] = {
+    accessToken,
+    expiresAt: Date.now() + DRIVE_TOKEN_TTL_MS,
+  };
+  writeSessionMap(map);
 }
 
 /**
- * Reads a non-expired Google Drive OAuth access token from sessionStorage if available.
+ * Reads a non-expired Google Drive OAuth access token for the requested Gmail account.
  */
-export function loadDriveTokenSession(expectedEmail?: string | null): string | null {
-  if (typeof window === "undefined") {
+export function loadDriveTokenSession(email?: string | null): string | null {
+  if (!email) {
     return null;
   }
 
-  try {
-    const raw = window.sessionStorage.getItem(DRIVE_TOKEN_STORAGE_KEY);
-    if (!raw) {
-      return null;
-    }
-
-    const parsed = JSON.parse(raw) as Partial<StoredDriveSession>;
-    if (
-      typeof parsed.accessToken !== "string" ||
-      typeof parsed.email !== "string" ||
-      typeof parsed.expiresAt !== "number"
-    ) {
-      return null;
-    }
-
-    if (Date.now() >= parsed.expiresAt) {
-      window.sessionStorage.removeItem(DRIVE_TOKEN_STORAGE_KEY);
-      return null;
-    }
-
-    if (
-      expectedEmail &&
-      parsed.email.toLowerCase() !== expectedEmail.trim().toLowerCase()
-    ) {
-      return null;
-    }
-
-    return parsed.accessToken;
-  } catch {
-    return null;
-  }
+  const map = readSessionMap();
+  return map[normalizeEmailKey(email)]?.accessToken ?? null;
 }
 
 /**
- * Clears cached Google Drive OAuth credentials from sessionStorage.
+ * Clears cached Google Drive OAuth token(s) for a specific email or all accounts.
  */
-export function clearDriveTokenSession(): void {
-  if (typeof window === "undefined") {
+export function clearDriveTokenSession(email?: string | null): void {
+  if (!email) {
+    writeSessionMap({});
     return;
   }
 
-  try {
-    window.sessionStorage.removeItem(DRIVE_TOKEN_STORAGE_KEY);
-  } catch {
-    // Ignore cleanup errors.
+  const map = readSessionMap();
+  delete map[normalizeEmailKey(email)];
+  writeSessionMap(map);
+}
+
+function createDriveGoogleProvider(emailHint?: string): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.addScope(GOOGLE_DRIVE_FILE_SCOPE);
+  const customParams: Record<string, string> = {
+    prompt: "select_account",
+  };
+  if (emailHint && emailHint.trim()) {
+    customParams.login_hint = emailHint.trim();
   }
+  provider.setCustomParameters(customParams);
+  return provider;
 }
 
 /**
- * Authenticates via Google Sign-In with Google Drive file scope, restricting access to the
- * configured administrator account (`ajeerqiwaksa9102@gmail.com`).
+ * Authenticates the primary administrator (`ajeerqiwaksa9102@gmail.com`) via Google Sign-In
+ * with Drive file scope for Cloud Firestore and primary Drive folder access.
  */
 export async function signInAuthorizedAdminWithDrive(): Promise<{
   user: User;
   accessToken: string;
 }> {
   const auth = getFirebaseAuth();
-  const provider = new GoogleAuthProvider();
-  provider.addScope(GOOGLE_DRIVE_FILE_SCOPE);
-  provider.setCustomParameters({
-    login_hint: AUTHORIZED_ADMIN_EMAIL,
-    prompt: "select_account",
-  });
+  const provider = createDriveGoogleProvider(AUTHORIZED_ADMIN_EMAIL);
 
   const result = await signInWithPopup(auth, provider);
   const signedEmail = result.user.email ?? "";
 
   if (!isAuthorizedAdminEmail(signedEmail) || !result.user.emailVerified) {
-    clearDriveTokenSession();
+    clearDriveTokenSession(signedEmail);
     await signOut(auth);
     throw new Error(
-      `يجب تسجيل الدخول بالحساب المصرح له فقط (${AUTHORIZED_ADMIN_EMAIL}). الحساب المختار: ${signedEmail || "غير معروف"}`
+      `يجب تسجيل الدخول بالحساب الرئيسي المصرّح له (${AUTHORIZED_ADMIN_EMAIL}) لفتح قاعدة بيانات Firebase. يمكنك بعدها إضافة أي بريد Google Drive احتياطي من هذه الصفحة.`
     );
   }
 
@@ -176,7 +222,40 @@ export async function signInAuthorizedAdminWithDrive(): Promise<{
 }
 
 /**
- * Signs out the active Firebase Auth administrator and clears Drive token state.
+ * Links or re-authenticates any Google Drive account (including secondary/backup Gmails)
+ * using an isolated in-memory Auth app so the primary Firebase Auth session stays intact.
+ */
+export async function connectBackupDriveAccountPopup(emailHint?: string): Promise<{
+  email: string;
+  accessToken: string;
+}> {
+  const linkerAuth = getDriveLinkerAuth();
+  await setPersistence(linkerAuth, inMemoryPersistence);
+
+  const provider = createDriveGoogleProvider(emailHint);
+  const result = await signInWithPopup(linkerAuth, provider);
+  const email = (result.user.email ?? "").trim();
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = credential?.accessToken;
+
+  await signOut(linkerAuth).catch(() => undefined);
+
+  if (!email) {
+    throw new Error("تعذر قراءة عنوان البريد الإلكتروني من حساب Google المختار.");
+  }
+
+  if (!accessToken) {
+    throw new Error(
+      `لم يتم استلام صلاحية Google Drive للحساب (${email}). يرجى الموافقة على الصلاحية.`
+    );
+  }
+
+  saveDriveTokenSession(email, accessToken);
+  return { email, accessToken };
+}
+
+/**
+ * Signs out the primary Firebase Auth administrator and clears cached Drive OAuth tokens.
  */
 export async function signOutAdmin(): Promise<void> {
   clearDriveTokenSession();

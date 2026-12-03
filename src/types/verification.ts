@@ -98,7 +98,33 @@ export interface SyncedNoticeRecord {
   driveFolderId?: string;
   driveFileUrl?: string;
   driveFileName?: string;
+  driveAccountEmail?: string;
   syncedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DriveAccountStatus = "active" | "full" | "needs_reauth" | "disabled";
+
+export interface DriveStorageQuota {
+  limitBytes: number;
+  usageBytes: number;
+  remainingBytes: number;
+  isUnlimited: boolean;
+}
+
+export interface DriveAccountEntry {
+  id: string;
+  email: string;
+  priority: number;
+  folderId: string;
+  folderName: string;
+  folderUrl: string;
+  storageLimitBytes: number;
+  storageUsageBytes: number;
+  status: DriveAccountStatus;
+  isPrimary: boolean;
+  ownerEmail: string;
   createdAt: string;
   updatedAt: string;
 }

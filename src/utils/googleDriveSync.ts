@@ -1,14 +1,17 @@
 import {
   AUTHORIZED_ADMIN_EMAIL,
+  DRIVE_QUOTA_MIN_FREE_BYTES,
   GOOGLE_DRIVE_API_ENABLE_URL,
   GOOGLE_DRIVE_FOLDER_NAME,
 } from "@/data/firebaseConfig";
 import type {
   AdminNoticeFormData,
   DriveFolderConfig,
+  DriveStorageQuota,
 } from "@/types/verification";
 import { buildFirestoreNoticeId } from "@/utils/firestoreNotices";
 
+const DRIVE_ABOUT_API_URL = "https://www.googleapis.com/drive/v3/about";
 const DRIVE_FILES_API_URL = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD_API_URL = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
@@ -22,6 +25,16 @@ interface DriveFileApiRecord {
 
 interface DriveFilesListResponse {
   files?: DriveFileApiRecord[];
+}
+
+interface DriveAboutResponse {
+  storageQuota?: {
+    limit?: string;
+    usage?: string;
+  };
+  user?: {
+    emailAddress?: string;
+  };
 }
 
 export class DriveApiError extends Error {
@@ -69,6 +82,38 @@ function buildFileWebUrl(fileId: string, webViewLink?: string): string {
   return `https://drive.google.com/file/d/${fileId}/view`;
 }
 
+/**
+ * Formats byte sizes into concise readable MB/GB labels for storage quota bars.
+ */
+export function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 MB";
+  }
+
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) {
+    return `${mb.toFixed(1)} MB`;
+  }
+
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+/**
+ * Determines whether a Google Drive account has exhausted or dropped below the safe free space threshold.
+ */
+export function isDriveQuotaExhausted(
+  quota: DriveStorageQuota,
+  neededBytes = 0
+): boolean {
+  if (quota.isUnlimited || quota.limitBytes <= 0) {
+    return false;
+  }
+
+  const threshold = Math.max(DRIVE_QUOTA_MIN_FREE_BYTES, neededBytes + 64 * 1024);
+  return quota.remainingBytes <= threshold;
+}
+
 async function parseDriveErrorResponse(response: Response): Promise<DriveApiError> {
   let rawText = "";
   try {
@@ -98,9 +143,22 @@ async function parseDriveErrorResponse(response: Response): Promise<DriveApiErro
 
   if (response.status === 401) {
     return new DriveApiError(
-      "انتهت صلاحية جلسة Google Drive. يرجى الضغط على «إعادة ربط Google Drive» للمتابعة.",
+      "انتهت صلاحية جلسة Google Drive. يرجى الضغط على «تجديد الاتصال» لهذا البريد.",
       401,
       "authError"
+    );
+  }
+
+  if (
+    response.status === 403 &&
+    (reason === "storageQuotaExceeded" ||
+      reason === "quotaExceeded" ||
+      apiMessage.toLowerCase().includes("storage quota"))
+  ) {
+    return new DriveApiError(
+      "امتلأت مساحة Google Drive لهذا الحساب؛ سيتم التحويل تلقائياً إلى الحساب التالي.",
+      403,
+      "storageQuotaExceeded"
     );
   }
 
@@ -126,12 +184,59 @@ async function parseDriveErrorResponse(response: Response): Promise<DriveApiErro
 }
 
 /**
- * Ensures the dedicated `ajeer-qiwa-sa` project folder exists in the authorized Google Drive
- * account, creating it once if missing.
+ * Fetches exact Google Drive storage quota (limit, usage, and remaining free bytes) for the
+ * authenticated account.
+ */
+export async function fetchDriveStorageQuota(
+  accessToken: string
+): Promise<DriveStorageQuota> {
+  const params = new URLSearchParams({
+    fields: "storageQuota(limit,usage),user(emailAddress)",
+  });
+
+  const res = await fetch(`${DRIVE_ABOUT_API_URL}?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (!res.ok) {
+    throw await parseDriveErrorResponse(res);
+  }
+
+  const json = (await res.json()) as DriveAboutResponse;
+  const rawLimit = json.storageQuota?.limit;
+  const rawUsage = json.storageQuota?.usage;
+  const usageBytes = rawUsage ? Math.max(0, Number(rawUsage) || 0) : 0;
+
+  if (!rawLimit) {
+    return {
+      limitBytes: 0,
+      usageBytes,
+      remainingBytes: Number.MAX_SAFE_INTEGER,
+      isUnlimited: true,
+    };
+  }
+
+  const limitBytes = Math.max(0, Number(rawLimit) || 0);
+  const remainingBytes = Math.max(0, limitBytes - usageBytes);
+
+  return {
+    limitBytes,
+    usageBytes,
+    remainingBytes,
+    isUnlimited: limitBytes === 0,
+  };
+}
+
+/**
+ * Ensures the dedicated `ajeer-qiwa-sa` project folder exists in a given Google Drive account,
+ * creating it once if missing.
  */
 export async function ensureDriveProjectFolder(
   accessToken: string,
-  preferredFolderId?: string
+  preferredFolderId?: string,
+  ownerEmail = AUTHORIZED_ADMIN_EMAIL
 ): Promise<DriveFolderConfig> {
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -152,7 +257,7 @@ export async function ensureDriveProjectFolder(
             existingFolder.id,
             existingFolder.webViewLink
           ),
-          ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+          ownerEmail,
           updatedAt: new Date().toISOString(),
         };
       }
@@ -184,7 +289,7 @@ export async function ensureDriveProjectFolder(
       folderId: matched.id,
       folderName: matched.name || GOOGLE_DRIVE_FOLDER_NAME,
       folderUrl: buildFolderWebUrl(matched.id, matched.webViewLink),
-      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      ownerEmail,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -215,25 +320,33 @@ export async function ensureDriveProjectFolder(
     folderId: created.id,
     folderName: created.name || GOOGLE_DRIVE_FOLDER_NAME,
     folderUrl: buildFolderWebUrl(created.id, created.webViewLink),
-    ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+    ownerEmail,
     updatedAt: new Date().toISOString(),
   };
 }
 
 /**
  * Creates or updates a formatted JSON backup file for a saved verification notice inside
- * the `ajeer-qiwa-sa` Google Drive folder.
+ * the `ajeer-qiwa-sa` Google Drive folder of the chosen Google account.
  */
 export async function upsertNoticeInGoogleDrive(params: {
   accessToken: string;
   folderId: string;
+  accountEmail: string;
   formData: AdminNoticeFormData;
   token: string;
   shareUrl: string;
   existingFileId?: string;
 }): Promise<UploadedDriveNoticeFile> {
-  const { accessToken, folderId, formData, token, shareUrl, existingFileId } =
-    params;
+  const {
+    accessToken,
+    folderId,
+    accountEmail,
+    formData,
+    token,
+    shareUrl,
+    existingFileId,
+  } = params;
   const permitNumber = formData.permitNumber.trim() || "permit";
   const noticeId = buildFirestoreNoticeId(token, permitNumber);
   const fileName = `ajeer-${noticeId}.json`;
@@ -243,6 +356,7 @@ export async function upsertNoticeInGoogleDrive(params: {
     {
       id: noticeId,
       ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      driveAccountEmail: accountEmail,
       permitNumber,
       status: formData.state,
       shareUrl,
