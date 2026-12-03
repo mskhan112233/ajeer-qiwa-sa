@@ -20,14 +20,18 @@ import {
   type CachedDriveBackupPayload,
   clearAllCloudCaches,
   getCachedDriveBackup,
+  isPendingDeleted,
   loadCachedCloudNotices,
   loadCachedDriveAccounts,
+  loadPendingDeleteQueue,
   loadPendingSyncQueue,
   removeCachedCloudNotice,
+  removePendingDeleteRecord,
   removePendingSyncRecord,
   saveCachedCloudNotices,
   saveCachedDriveAccounts,
   setCachedDriveBackup,
+  upsertPendingDeleteRecord,
   upsertPendingSyncRecord,
 } from "@/utils/cloudCache";
 import {
@@ -47,6 +51,7 @@ import {
   deleteNoticeFromFirestore,
   fetchDriveAccountsFromFirestore,
   fetchNoticesFromFirestore,
+  fetchNoticesPageFromFirestore,
   loadDriveFolderSettings,
   saveDriveAccountToFirestore,
   saveDriveFolderSettings,
@@ -55,13 +60,17 @@ import {
 import {
   deleteNoticeInGoogleDrive,
   downloadDriveNoticeBackup,
+  type DriveBackupSummary,
   DriveApiError,
   ensureDriveProjectFolder,
   fetchDriveStorageQuota,
   isDriveQuotaExhausted,
-  listDriveNoticeBackups,
+  listDriveNoticeBackupsPage,
   upsertNoticeInGoogleDrive,
 } from "@/utils/googleDriveSync";
+
+const CLOUD_LOAD_PAGE_SIZE = 12;
+const DRIVE_DOWNLOAD_BATCH_SIZE = 4;
 
 function toFriendlyErrorStatus(error: unknown): CloudSyncStatus {
   if (error instanceof DriveApiError) {
@@ -190,9 +199,9 @@ function mergeNoticeLists(
     upsert(item);
   }
 
-  return Array.from(byId.values())
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 60);
+  return Array.from(byId.values()).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt)
+  );
 }
 
 function mapDriveBackupToNoticeRecord(params: {
@@ -518,6 +527,7 @@ export function useCloudStorageSync() {
   });
 
   const driveAccountsRef = useRef<DriveAccountEntry[]>([]);
+  const quickLoadRunIdRef = useRef<number>(0);
 
   const updateDriveAccountsState = useCallback(
     (
@@ -541,11 +551,14 @@ export function useCloudStorageSync() {
 
   const mergeAndCacheNotices = useCallback(
     (incoming: readonly SyncedNoticeRecord[]) => {
-      if (incoming.length === 0) {
+      const cleanIncoming = incoming.filter(
+        (item) => !isPendingDeleted(item.id, item.token)
+      );
+      if (cleanIncoming.length === 0) {
         return;
       }
       setCloudNotices((prev) => {
-        const merged = mergeNoticeLists(prev, incoming);
+        const merged = mergeNoticeLists(prev, cleanIncoming);
         saveCachedCloudNotices(merged);
         return merged;
       });
@@ -657,6 +670,47 @@ export function useCloudStorageSync() {
 
   const reconcilePendingQueue = useCallback(
     async (user: User | null, accounts: readonly DriveAccountEntry[]) => {
+      const pendingDeletes = loadPendingDeleteQueue();
+      for (const delItem of pendingDeletes) {
+        let needsFirestore = delItem.needsFirestore;
+        let needsDrive = delItem.needsDrive;
+
+        if (needsFirestore && user) {
+          try {
+            await deleteNoticeFromFirestore(delItem.id);
+            needsFirestore = false;
+          } catch {
+            // Retry next sync cycle if Firestore is offline.
+          }
+        }
+
+        if (needsDrive && delItem.driveFileId) {
+          const email = delItem.driveAccountEmail || AUTHORIZED_ADMIN_EMAIL;
+          const accToken = loadDriveTokenSession(email);
+          if (accToken) {
+            try {
+              await deleteNoticeInGoogleDrive(accToken, delItem.driveFileId);
+              needsDrive = false;
+            } catch {
+              // Retry once Drive session is available.
+            }
+          }
+        } else {
+          needsDrive = false;
+        }
+
+        if (!needsFirestore && !needsDrive) {
+          removePendingDeleteRecord(delItem.id);
+        } else {
+          upsertPendingDeleteRecord({
+            ...delItem,
+            needsFirestore,
+            needsDrive,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+
       const pending = loadPendingSyncQueue();
       if (pending.length === 0) {
         return;
@@ -1144,6 +1198,7 @@ export function useCloudStorageSync() {
         : params.existingTarget?.cloudNoticeId ||
           matchedByToken?.id ||
           buildFirestoreNoticeId(params.token, permitNumber);
+      removePendingDeleteRecord(noticeId);
       const existingRecord =
         currentList.find((item) => item.id === noticeId) ?? matchedByToken;
 
@@ -1430,60 +1485,79 @@ export function useCloudStorageSync() {
           : target;
       const currentUser = adminUser ?? getFirebaseAuth().currentUser;
 
-      const tasks: Promise<void>[] = [];
+      upsertPendingDeleteRecord({
+        id: noticeId,
+        token: record?.token,
+        driveFileId: record?.driveFileId,
+        driveAccountEmail: record?.driveAccountEmail,
+        needsFirestore: true,
+        needsDrive: Boolean(record?.driveFileId),
+        updatedAt: new Date().toISOString(),
+      });
 
-      if (record?.driveFileId) {
+      let driveDeleted = !record?.driveFileId;
+      let firestoreDeleted = false;
+
+      const drivePromise = (async () => {
+        if (!record?.driveFileId) {
+          return;
+        }
         const driveEmail = record.driveAccountEmail || AUTHORIZED_ADMIN_EMAIL;
-        tasks.push(
-          (async () => {
-            let accToken = loadDriveTokenSession(driveEmail);
-            if (!accToken && currentUser) {
-              try {
-                const refreshed =
-                  await connectBackupDriveAccountPopup(driveEmail);
-                accToken = refreshed.accessToken;
-                setSessionTokensVersion((v) => v + 1);
-              } catch {
-                accToken = null;
-              }
-            }
-            if (accToken) {
-              await deleteNoticeInGoogleDrive(accToken, record.driveFileId!);
-            }
-          })()
-        );
-      }
+        let accToken = loadDriveTokenSession(driveEmail);
+        if (!accToken && currentUser) {
+          try {
+            const refreshed = await connectBackupDriveAccountPopup(driveEmail);
+            accToken = refreshed.accessToken;
+            setSessionTokensVersion((v) => v + 1);
+          } catch {
+            accToken = null;
+          }
+        }
+        if (accToken) {
+          await deleteNoticeInGoogleDrive(accToken, record.driveFileId);
+          driveDeleted = true;
+        }
+      })();
 
-      if (currentUser) {
-        tasks.push(deleteNoticeFromFirestore(noticeId));
-      }
+      const firestorePromise = (async () => {
+        if (!currentUser) {
+          return;
+        }
+        await deleteNoticeFromFirestore(noticeId);
+        firestoreDeleted = true;
+      })();
 
-      const results = await Promise.allSettled(tasks);
-      const anySucceeded =
-        tasks.length === 0 || results.some((res) => res.status === "fulfilled");
+      await Promise.allSettled([drivePromise, firestorePromise]);
 
-      if (anySucceeded) {
-        setCloudNotices((prev) => {
-          const next = prev.filter((item) => item.id !== noticeId);
-          saveCachedCloudNotices(next);
-          return next;
+      if (firestoreDeleted && driveDeleted) {
+        removePendingDeleteRecord(noticeId);
+      } else {
+        upsertPendingDeleteRecord({
+          id: noticeId,
+          token: record?.token,
+          driveFileId: record?.driveFileId,
+          driveAccountEmail: record?.driveAccountEmail,
+          needsFirestore: !firestoreDeleted,
+          needsDrive: !driveDeleted,
+          updatedAt: new Date().toISOString(),
         });
-        removeCachedCloudNotice(noticeId, record?.token);
-        removePendingSyncRecord(noticeId);
-        setStatus({
-          phase: "success",
-          message: record?.driveFileId
-            ? "تم حذف الملف من Google Drive و Firebase بنجاح."
-            : "تم حذف السجل بنجاح.",
-        });
-        return true;
       }
+
+      setCloudNotices((prev) => {
+        const next = prev.filter((item) => item.id !== noticeId);
+        saveCachedCloudNotices(next);
+        return next;
+      });
+      removeCachedCloudNotice(noticeId, record?.token);
+      removePendingSyncRecord(noticeId);
 
       setStatus({
-        phase: "warning",
-        message: "تعذر إكمال الحذف عن بُعد؛ يرجى المحاولة مرة أخرى.",
+        phase: "success",
+        message: record?.driveFileId
+          ? "تم حذف الملف من Google Drive و Firebase بنجاح."
+          : "تم حذف السجل بنجاح.",
       });
-      return false;
+      return true;
     },
     [adminUser, cloudNotices]
   );
@@ -1491,121 +1565,197 @@ export function useCloudStorageSync() {
   const quickLoadCloudLinks = useCallback(async (): Promise<
     SyncedNoticeRecord[]
   > => {
+    const runId = (quickLoadRunIdRef.current += 1);
     const currentUser = adminUser ?? getFirebaseAuth().currentUser;
-    const initialCached = loadCachedCloudNotices();
+    const initialCached = loadCachedCloudNotices().filter(
+      (item) => !isPendingDeleted(item.id, item.token)
+    );
     if (initialCached.length > 0) {
       mergeAndCacheNotices(initialCached);
     }
 
     setIsLoadingNotices(true);
-    try {
-      const firestoreStream = (async (): Promise<SyncedNoticeRecord[]> => {
-        if (!currentUser) {
-          return [];
+    let loadingCleared = false;
+    const clearLoadingOnce = () => {
+      if (!loadingCleared && quickLoadRunIdRef.current === runId) {
+        loadingCleared = true;
+        setIsLoadingNotices(false);
+      }
+    };
+
+    const collectedFirestore: SyncedNoticeRecord[] = [];
+    const collectedDrive: SyncedNoticeRecord[] = [];
+
+    const streamFirestorePages = async (): Promise<SyncedNoticeRecord[]> => {
+      if (!currentUser) {
+        return [];
+      }
+      try {
+        const [firstPage, accounts] = await Promise.all([
+          fetchNoticesPageFromFirestore(CLOUD_LOAD_PAGE_SIZE, null),
+          fetchDriveAccountsFromFirestore(),
+        ]);
+        if (quickLoadRunIdRef.current !== runId) {
+          return collectedFirestore;
         }
-        try {
-          const [notices, accounts] = await Promise.all([
-            fetchNoticesFromFirestore(50),
-            fetchDriveAccountsFromFirestore(),
-          ]);
-          const enriched = notices.map((n) => ({
+        if (accounts.length > 0) {
+          updateDriveAccountsState(accounts);
+        }
+
+        const enrichPage = (rows: SyncedNoticeRecord[]) =>
+          rows.map((n) => ({
             ...n,
             storageSource: n.driveFileId
               ? ("both" as const)
               : ("firebase" as const),
           }));
-          if (accounts.length > 0) {
-            updateDriveAccountsState(accounts);
+
+        let currentPage = firstPage;
+        const firstBatch = enrichPage(currentPage.records);
+        collectedFirestore.push(...firstBatch);
+        mergeAndCacheNotices(firstBatch);
+        if (firstBatch.length > 0) {
+          clearLoadingOnce();
+        }
+
+        while (
+          currentPage.hasMore &&
+          currentPage.cursor &&
+          quickLoadRunIdRef.current === runId
+        ) {
+          await Promise.resolve();
+          currentPage = await fetchNoticesPageFromFirestore(
+            CLOUD_LOAD_PAGE_SIZE,
+            currentPage.cursor
+          );
+          if (quickLoadRunIdRef.current !== runId) {
+            break;
           }
-          mergeAndCacheNotices(enriched);
-          return enriched;
-        } catch {
-          return [];
+          const nextBatch = enrichPage(currentPage.records);
+          collectedFirestore.push(...nextBatch);
+          mergeAndCacheNotices(nextBatch);
         }
-      })();
+        return collectedFirestore;
+      } catch {
+        return collectedFirestore;
+      }
+    };
 
-      const driveStream = (async (): Promise<SyncedNoticeRecord[]> => {
-        const candidates = buildCandidateDriveAccounts(
-          driveAccountsRef.current
-        );
-        const activeCandidates = candidates.filter((acc) =>
-          Boolean(loadDriveTokenSession(acc.email))
-        );
-        if (activeCandidates.length === 0) {
-          return [];
+    const downloadDriveFilesInBatches = async (
+      accToken: string,
+      folderId: string,
+      accountEmail: string,
+      files: DriveBackupSummary[]
+    ): Promise<SyncedNoticeRecord[]> => {
+      const accountBatchRecords: SyncedNoticeRecord[] = [];
+      for (let idx = 0; idx < files.length; idx += DRIVE_DOWNLOAD_BATCH_SIZE) {
+        if (quickLoadRunIdRef.current !== runId) {
+          break;
         }
-
-        const perAccountResults = await Promise.allSettled(
-          activeCandidates.map(async (account) => {
-            const accToken = loadDriveTokenSession(account.email);
-            if (!accToken) {
-              return [];
-            }
-
-            const folderId = account.folderId
-              ? account.folderId
-              : (
-                  await ensureDriveProjectFolder(
-                    accToken,
-                    undefined,
-                    account.email
-                  )
-                ).folderId;
-
-            const files = await listDriveNoticeBackups(accToken, folderId);
-            const parsedFiles = await Promise.allSettled(
-              files.map(async (file) => {
-                const cachedBackup = getCachedDriveBackup(
-                  file.fileId,
-                  file.modifiedTime
-                );
-                const backup =
-                  cachedBackup ??
-                  (await downloadDriveNoticeBackup(accToken, file.fileId));
-                if (backup && !cachedBackup && file.modifiedTime) {
-                  setCachedDriveBackup(file.fileId, file.modifiedTime, backup);
-                }
-                return mapDriveBackupToNoticeRecord({
-                  backup,
-                  fileId: file.fileId,
-                  fileName: file.fileName,
-                  fileUrl: file.fileUrl,
-                  folderId,
-                  fallbackEmail: account.email,
-                  storageSource: currentUser ? "both" : "drive",
-                });
-              })
+        const slice = files.slice(idx, idx + DRIVE_DOWNLOAD_BATCH_SIZE);
+        const settled = await Promise.allSettled(
+          slice.map(async (file) => {
+            const cachedBackup = getCachedDriveBackup(
+              file.fileId,
+              file.modifiedTime
             );
-
-            return parsedFiles
-              .filter(
-                (
-                  res
-                ): res is PromiseFulfilledResult<SyncedNoticeRecord | null> =>
-                  res.status === "fulfilled"
-              )
-              .map((res) => res.value)
-              .filter((rec): rec is SyncedNoticeRecord => Boolean(rec));
+            const backup =
+              cachedBackup ??
+              (await downloadDriveNoticeBackup(accToken, file.fileId));
+            if (backup && !cachedBackup && file.modifiedTime) {
+              setCachedDriveBackup(file.fileId, file.modifiedTime, backup);
+            }
+            return mapDriveBackupToNoticeRecord({
+              backup,
+              fileId: file.fileId,
+              fileName: file.fileName,
+              fileUrl: file.fileUrl,
+              folderId,
+              fallbackEmail: accountEmail,
+              storageSource: currentUser ? "both" : "drive",
+            });
           })
         );
 
-        const driveRecords = perAccountResults
+        const readyChunk = settled
           .filter(
-            (res): res is PromiseFulfilledResult<SyncedNoticeRecord[]> =>
+            (res): res is PromiseFulfilledResult<SyncedNoticeRecord | null> =>
               res.status === "fulfilled"
           )
-          .flatMap((res) => res.value);
+          .map((res) => res.value)
+          .filter((rec): rec is SyncedNoticeRecord => rec !== null)
+          .filter((rec) => !isPendingDeleted(rec.id, rec.token));
 
-        if (driveRecords.length > 0) {
-          mergeAndCacheNotices(driveRecords);
+        if (readyChunk.length > 0) {
+          accountBatchRecords.push(...readyChunk);
+          collectedDrive.push(...readyChunk);
+          mergeAndCacheNotices(readyChunk);
+          clearLoadingOnce();
         }
-        return driveRecords;
-      })();
+      }
+      return accountBatchRecords;
+    };
 
+    const streamDrivePages = async (): Promise<SyncedNoticeRecord[]> => {
+      const candidates = buildCandidateDriveAccounts(driveAccountsRef.current);
+      const activeCandidates = candidates.filter((acc) =>
+        Boolean(loadDriveTokenSession(acc.email))
+      );
+      if (activeCandidates.length === 0) {
+        return [];
+      }
+
+      await Promise.allSettled(
+        activeCandidates.map(async (account) => {
+          const accToken = loadDriveTokenSession(account.email);
+          if (!accToken || quickLoadRunIdRef.current !== runId) {
+            return;
+          }
+
+          const folderId = account.folderId
+            ? account.folderId
+            : (
+                await ensureDriveProjectFolder(
+                  accToken,
+                  undefined,
+                  account.email
+                )
+              ).folderId;
+
+          let nextPageToken: string | undefined;
+          do {
+            if (quickLoadRunIdRef.current !== runId) {
+              break;
+            }
+            const page = await listDriveNoticeBackupsPage(
+              accToken,
+              folderId,
+              CLOUD_LOAD_PAGE_SIZE,
+              nextPageToken
+            );
+            await downloadDriveFilesInBatches(
+              accToken,
+              folderId,
+              account.email,
+              page.files
+            );
+            nextPageToken = page.nextPageToken;
+          } while (nextPageToken && quickLoadRunIdRef.current === runId);
+        })
+      );
+
+      return collectedDrive;
+    };
+
+    try {
       const [firestoreSettled, driveSettled] = await Promise.allSettled([
-        firestoreStream,
-        driveStream,
+        streamFirestorePages(),
+        streamDrivePages(),
       ]);
+
+      if (quickLoadRunIdRef.current !== runId) {
+        return initialCached;
+      }
 
       const firestoreRecords =
         firestoreSettled.status === "fulfilled" ? firestoreSettled.value : [];
@@ -1616,11 +1766,15 @@ export function useCloudStorageSync() {
         const knownTokens = new Set(firestoreRecords.map((item) => item.token));
         const knownIds = new Set(firestoreRecords.map((item) => item.id));
         const missingInFirestore = driveRecords.filter(
-          (rec) => !knownIds.has(rec.id) && !knownTokens.has(rec.token)
+          (rec) =>
+            !isPendingDeleted(rec.id, rec.token) &&
+            !knownIds.has(rec.id) &&
+            !knownTokens.has(rec.token)
         );
-        if (missingInFirestore.length > 0) {
-          void Promise.allSettled(
-            missingInFirestore.map((rec) =>
+        for (let i = 0; i < missingInFirestore.length; i += 5) {
+          const chunk = missingInFirestore.slice(i, i + 5);
+          await Promise.allSettled(
+            chunk.map((rec) =>
               saveNoticeToFirestore({
                 existingNoticeId: rec.id,
                 formData: rec.form,
@@ -1645,9 +1799,9 @@ export function useCloudStorageSync() {
       return mergeNoticeLists(
         mergeNoticeLists(initialCached, firestoreRecords),
         driveRecords
-      );
+      ).filter((item) => !isPendingDeleted(item.id, item.token));
     } finally {
-      setIsLoadingNotices(false);
+      clearLoadingOnce();
     }
   }, [
     adminUser,

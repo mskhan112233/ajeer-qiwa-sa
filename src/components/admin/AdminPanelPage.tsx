@@ -62,6 +62,7 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
           driveAccountEmail: savedRecord.driveAccountEmail,
           localItemId: targetSnapshot.localItemId,
           originalToken: savedRecord.token,
+          formData: savedRecord.form,
         };
         setEditingTarget(nextTarget);
         savePendingEditTarget(nextTarget);

@@ -2,12 +2,15 @@ import {
   collection,
   deleteDoc,
   doc,
+  type DocumentData,
   getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  type QueryDocumentSnapshot,
   setDoc,
+  startAfter,
 } from "firebase/firestore";
 import {
   AUTHORIZED_ADMIN_EMAIL,
@@ -501,23 +504,48 @@ function mapFirestoreDocToSyncedNotice(
   };
 }
 
+export interface FirestoreNoticesPageResult {
+  records: SyncedNoticeRecord[];
+  cursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * Fetches a single cursor-paginated batch of saved notices from Cloud Firestore.
+ */
+export async function fetchNoticesPageFromFirestore(
+  pageSize = 15,
+  afterCursor?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<FirestoreNoticesPageResult> {
+  const db = getFirebaseFirestore();
+  const baseCollection = collection(db, FIRESTORE_COLLECTION_NOTICES);
+  const noticesQuery = afterCursor
+    ? query(
+        baseCollection,
+        orderBy("updatedAt", "desc"),
+        startAfter(afterCursor),
+        limit(pageSize)
+      )
+    : query(baseCollection, orderBy("updatedAt", "desc"), limit(pageSize));
+  const snapshot = await getDocs(noticesQuery);
+
+  return {
+    records: snapshot.docs.map((docSnap) =>
+      mapFirestoreDocToSyncedNotice(docSnap.id, docSnap.data())
+    ),
+    cursor: snapshot.docs[snapshot.docs.length - 1] ?? null,
+    hasMore: snapshot.docs.length === pageSize,
+  };
+}
+
 /**
  * Fetches recent saved verification notices from Cloud Firestore for the authorized admin.
  */
 export async function fetchNoticesFromFirestore(
   maxItems = 50
 ): Promise<SyncedNoticeRecord[]> {
-  const db = getFirebaseFirestore();
-  const noticesQuery = query(
-    collection(db, FIRESTORE_COLLECTION_NOTICES),
-    orderBy("updatedAt", "desc"),
-    limit(maxItems)
-  );
-  const snapshot = await getDocs(noticesQuery);
-
-  return snapshot.docs.map((docSnap) =>
-    mapFirestoreDocToSyncedNotice(docSnap.id, docSnap.data())
-  );
+  const page = await fetchNoticesPageFromFirestore(maxItems);
+  return page.records;
 }
 
 /**

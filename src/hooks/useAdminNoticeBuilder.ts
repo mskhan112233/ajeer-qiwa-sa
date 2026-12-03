@@ -26,6 +26,7 @@ import {
   loadCachedCloudNotices,
   loadCachedDriveAccounts,
   removeCachedCloudNotice,
+  removePendingDeleteRecord,
   saveCachedCloudNotices,
 } from "@/utils/cloudCache";
 import {
@@ -510,8 +511,9 @@ export function useAdminNoticeBuilder(initialToken?: string) {
         item.id !== editingTarget?.localItemId &&
         item.token !== editingTarget?.originalToken
     );
-    saveRecentLinks([nextItem, ...deduped].slice(0, 12));
+    saveRecentLinks([nextItem, ...deduped].slice(0, 200));
 
+    removePendingDeleteRecord(noticeId);
     const existingCached = loadCachedCloudNotices().filter(
       (item) =>
         item.id !== noticeId &&
@@ -529,7 +531,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-    saveCachedCloudNotices([localMirrorRecord, ...existingCached].slice(0, 60));
+    saveCachedCloudNotices([localMirrorRecord, ...existingCached]);
 
     if (!editingTarget) {
       hasSavedNewDraftRef.current = true;

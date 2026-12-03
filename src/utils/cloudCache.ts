@@ -8,6 +8,7 @@ const DRIVE_ACCOUNTS_CACHE_KEY = "ajeer_drive_accounts_cache_v1";
 const CLOUD_NOTICES_CACHE_KEY = "ajeer_cloud_notices_cache_v1";
 const DRIVE_FILES_CACHE_KEY = "ajeer_drive_file_cache_v1";
 const PENDING_SYNC_QUEUE_KEY = "ajeer_pending_sync_queue_v1";
+const PENDING_DELETE_QUEUE_KEY = "ajeer_pending_delete_queue_v1";
 
 export interface CachedDriveBackupPayload {
   id?: string;
@@ -31,6 +32,16 @@ export interface PendingSyncQueueItem {
   formData: AdminNoticeFormData;
   token: string;
   shareUrl: string;
+  needsFirestore: boolean;
+  needsDrive: boolean;
+  updatedAt: string;
+}
+
+export interface PendingDeleteQueueItem {
+  id: string;
+  token?: string;
+  driveFileId?: string;
+  driveAccountEmail?: string;
   needsFirestore: boolean;
   needsDrive: boolean;
   updatedAt: string;
@@ -96,7 +107,25 @@ export function loadCachedDriveAccounts(): DriveAccountEntry[] {
 export function saveCachedCloudNotices(
   notices: readonly SyncedNoticeRecord[]
 ): void {
-  writeJsonStorage(CLOUD_NOTICES_CACHE_KEY, notices.slice(0, 60));
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  let limit = Math.min(notices.length, 250);
+  while (limit >= 0) {
+    try {
+      window.localStorage.setItem(
+        CLOUD_NOTICES_CACHE_KEY,
+        JSON.stringify(notices.slice(0, limit))
+      );
+      return;
+    } catch {
+      if (limit <= 20) {
+        return;
+      }
+      limit = Math.floor(limit / 2);
+    }
+  }
 }
 
 /**
@@ -170,7 +199,7 @@ export function setCachedDriveBackup(
     {}
   );
   const keys = Object.keys(map);
-  if (keys.length > 60) {
+  if (keys.length > 250) {
     delete map[keys[0]];
   }
   map[fileId] = { modifiedTime, payload };
@@ -184,7 +213,7 @@ export function upsertPendingSyncRecord(item: PendingSyncQueueItem): void {
   const queue = loadPendingSyncQueue();
   const next = [item, ...queue.filter((entry) => entry.id !== item.id)].slice(
     0,
-    25
+    100
   );
   writeJsonStorage(PENDING_SYNC_QUEUE_KEY, next);
 }
@@ -215,6 +244,49 @@ export function removePendingSyncRecord(id: string): void {
 }
 
 /**
+ * Records a pending remote delete so records deleted offline stay deleted when reconnecting.
+ */
+export function upsertPendingDeleteRecord(item: PendingDeleteQueueItem): void {
+  const queue = loadPendingDeleteQueue();
+  const next = [item, ...queue.filter((entry) => entry.id !== item.id)].slice(
+    0,
+    100
+  );
+  writeJsonStorage(PENDING_DELETE_QUEUE_KEY, next);
+}
+
+/**
+ * Reads queued pending cloud delete operations.
+ */
+export function loadPendingDeleteQueue(): PendingDeleteQueueItem[] {
+  const parsed = readJsonStorage<unknown>(PENDING_DELETE_QUEUE_KEY, []);
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  return parsed.filter(
+    (item): item is PendingDeleteQueueItem =>
+      Boolean(item) && typeof item === "object" && typeof item.id === "string"
+  );
+}
+
+/**
+ * Removes a pending delete once finalized remotely.
+ */
+export function removePendingDeleteRecord(id: string): void {
+  const next = loadPendingDeleteQueue().filter((item) => item.id !== id);
+  writeJsonStorage(PENDING_DELETE_QUEUE_KEY, next);
+}
+
+/**
+ * Returns true when the given notice has a pending local delete waiting to reconcile.
+ */
+export function isPendingDeleted(id: string, token?: string): boolean {
+  return loadPendingDeleteQueue().some(
+    (item) => item.id === id || (Boolean(token) && item.token === token)
+  );
+}
+
+/**
  * Clears cloud cache mirrors on explicit admin sign-out.
  */
 export function clearAllCloudCaches(): void {
@@ -227,6 +299,7 @@ export function clearAllCloudCaches(): void {
     window.localStorage.removeItem(CLOUD_NOTICES_CACHE_KEY);
     window.localStorage.removeItem(DRIVE_FILES_CACHE_KEY);
     window.localStorage.removeItem(PENDING_SYNC_QUEUE_KEY);
+    window.localStorage.removeItem(PENDING_DELETE_QUEUE_KEY);
   } catch {
     // Ignore cleanup errors.
   }

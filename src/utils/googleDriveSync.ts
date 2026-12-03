@@ -30,6 +30,7 @@ interface DriveFileApiRecord {
 
 interface DriveFilesListResponse {
   files?: DriveFileApiRecord[];
+  nextPageToken?: string;
 }
 
 interface DriveAboutResponse {
@@ -465,21 +466,31 @@ export interface DriveBackupSummary {
   modifiedTime?: string;
 }
 
+export interface DriveBackupsPageResult {
+  files: DriveBackupSummary[];
+  nextPageToken?: string;
+}
+
 /**
- * Lists JSON notice backup files stored inside the `ajeer-qiwa-sa` Google Drive folder.
+ * Lists a single paginated slice of JSON notice backups stored inside the `ajeer-qiwa-sa` Drive folder.
  */
-export async function listDriveNoticeBackups(
+export async function listDriveNoticeBackupsPage(
   accessToken: string,
-  folderId: string
-): Promise<DriveBackupSummary[]> {
+  folderId: string,
+  pageSize = 12,
+  pageToken?: string
+): Promise<DriveBackupsPageResult> {
   const searchQuery = `'${escapeDriveQueryValue(folderId)}' in parents and mimeType = 'application/json' and trashed = false`;
   const params = new URLSearchParams({
     q: searchQuery,
-    fields: "files(id,name,webViewLink,modifiedTime)",
+    fields: "nextPageToken,files(id,name,webViewLink,modifiedTime)",
     spaces: "drive",
     orderBy: "modifiedTime desc",
-    pageSize: "50",
+    pageSize: String(pageSize),
   });
+  if (pageToken) {
+    params.set("pageToken", pageToken);
+  }
 
   const res = await fetch(`${DRIVE_FILES_API_URL}?${params.toString()}`, {
     headers: {
@@ -492,14 +503,28 @@ export async function listDriveNoticeBackups(
   }
 
   const json = (await res.json()) as DriveFilesListResponse;
-  return (json.files ?? [])
-    .filter((file): file is DriveFileApiRecord => Boolean(file.id))
-    .map((file) => ({
-      fileId: file.id,
-      fileName: file.name || "notice.json",
-      fileUrl: buildFileWebUrl(file.id, file.webViewLink),
-      modifiedTime: file.modifiedTime,
-    }));
+  return {
+    files: (json.files ?? [])
+      .filter((file): file is DriveFileApiRecord => Boolean(file.id))
+      .map((file) => ({
+        fileId: file.id,
+        fileName: file.name || "notice.json",
+        fileUrl: buildFileWebUrl(file.id, file.webViewLink),
+        modifiedTime: file.modifiedTime,
+      })),
+    nextPageToken: json.nextPageToken,
+  };
+}
+
+/**
+ * Lists JSON notice backup files stored inside the `ajeer-qiwa-sa` Google Drive folder.
+ */
+export async function listDriveNoticeBackups(
+  accessToken: string,
+  folderId: string
+): Promise<DriveBackupSummary[]> {
+  const page = await listDriveNoticeBackupsPage(accessToken, folderId, 50);
+  return page.files;
 }
 
 /**
