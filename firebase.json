@@ -34,6 +34,10 @@
         "destination": "/notice-verification/next/connect.html"
       },
       {
+        "source": "/notice-verification/*/next/saved",
+        "destination": "/notice-verification/next/saved.html"
+      },
+      {
         "source": "/notice-verification/*/next",
         "destination": "/notice-verification/next.html"
       },

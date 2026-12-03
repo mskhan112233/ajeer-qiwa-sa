@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { ADMIN_COPY } from "@/data/adminData";
+import {
+  savePendingEditTarget,
+  useAdminNoticeBuilder,
+} from "@/hooks/useAdminNoticeBuilder";
+import { useCloudStorageSync } from "@/hooks/useCloudStorageSync";
+import { useRouteToken } from "@/hooks/useRouteToken";
 import type {
   AdminRecentLinkItem,
   NoticeEditTarget,
@@ -23,53 +31,30 @@ interface CombinedSavedLinkItem {
   sortDate: string;
 }
 
-interface AdminSavedLinksModalProps {
-  isOpen: boolean;
-  isLoading: boolean;
-  cloudNotices: readonly SyncedNoticeRecord[];
-  localLinks: readonly AdminRecentLinkItem[];
-  copiedId: string | null;
-  onClose: () => void;
-  onCopyToken: (token: string, key: string) => void;
-  onEditItem: (token: string, target: NoticeEditTarget) => void;
-  onDeleteItem: (item: {
-    cloudRecord?: SyncedNoticeRecord;
-    localItem?: AdminRecentLinkItem;
-  }) => Promise<void>;
-}
-
-/**
- * Interactive fullscreen modal displaying all saved links from Firebase Cloud Firestore,
- * Google Drive, and local storage with Grid/List view toggles and Edit/Copy/Delete actions.
- */
-export function AdminSavedLinksModal({
-  isOpen,
-  isLoading,
-  cloudNotices,
-  localLinks,
-  copiedId,
-  onClose,
-  onCopyToken,
-  onEditItem,
-  onDeleteItem,
-}: AdminSavedLinksModalProps) {
+function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
   const [viewMode, setViewMode] = useState<SavedLinksViewMode>("grid");
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const didInitialQuickLoadRef = useRef(false);
+
+  const { copiedId, recentLinks, copyShareUrl, removeHistoryItem } =
+    useAdminNoticeBuilder(initialToken);
+
+  const {
+    isAuthReady,
+    isConnected,
+    isLoadingNotices,
+    cloudNotices,
+    deleteCloudNotice,
+    quickLoadCloudLinks,
+  } = useCloudStorageSync();
 
   useEffect(() => {
-    if (!isOpen) {
+    if (!isAuthReady || !isConnected || didInitialQuickLoadRef.current) {
       return;
     }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+    didInitialQuickLoadRef.current = true;
+    void quickLoadCloudLinks();
+  }, [isAuthReady, isConnected, quickLoadCloudLinks]);
 
   const items = useMemo<CombinedSavedLinkItem[]>(() => {
     const byToken = new Map<string, CombinedSavedLinkItem>();
@@ -81,16 +66,14 @@ export function AdminSavedLinksModal({
         permitNumber: cloud.permitNumber || "-",
         workerName: cloud.form.workerName || "-",
         state: cloud.status,
-        sourceLabel: cloud.driveFileId
-          ? "Drive + Firebase"
-          : "Firebase",
+        sourceLabel: cloud.driveFileId ? "Drive + Firebase" : "Firebase",
         driveEmail: cloud.driveAccountEmail,
         cloudRecord: cloud,
         sortDate: cloud.updatedAt || cloud.createdAt,
       });
     }
 
-    for (const local of localLinks) {
+    for (const local of recentLinks) {
       const existing = byToken.get(local.token);
       if (existing) {
         existing.localItem = local;
@@ -112,41 +95,86 @@ export function AdminSavedLinksModal({
     return Array.from(byToken.values()).sort((a, b) =>
       b.sortDate.localeCompare(a.sortDate)
     );
-  }, [cloudNotices, localLinks]);
+  }, [cloudNotices, recentLinks]);
 
-  if (!isOpen) {
-    return null;
-  }
+  const backToAdminHref = initialToken
+    ? `/notice-verification/${initialToken}/next`
+    : "/next";
+
+  const handleEdit = (item: CombinedSavedLinkItem) => {
+    const target: NoticeEditTarget = {
+      cloudNoticeId: item.cloudRecord?.id,
+      driveFileId: item.cloudRecord?.driveFileId,
+      driveFolderId: item.cloudRecord?.driveFolderId,
+      driveAccountEmail: item.cloudRecord?.driveAccountEmail,
+      localItemId: item.localItem?.id,
+      originalToken: item.token,
+    };
+    savePendingEditTarget(target);
+    window.location.assign(`/notice-verification/${item.token}/next`);
+  };
+
+  const handleDelete = async (item: CombinedSavedLinkItem) => {
+    setDeletingKey(item.key);
+    try {
+      if (item.cloudRecord) {
+        const ok = await deleteCloudNotice(item.cloudRecord);
+        if (!ok) {
+          return;
+        }
+      }
+
+      if (item.localItem) {
+        removeHistoryItem(item.localItem.id, item.localItem.token);
+      } else if (item.cloudRecord) {
+        removeHistoryItem(item.cloudRecord.id, item.cloudRecord.token);
+      }
+    } finally {
+      setDeletingKey(null);
+    }
+  };
 
   return (
-    <div
-      className="adminModalOverlay"
-      role="presentation"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        className="adminModalPanel"
-        dir="rtl"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="saved-links-modal-title"
-      >
-        <div className="adminModalHeader">
-          <div className="adminModalHeader__titleGroup">
-            <h2 id="saved-links-modal-title" className="adminModalHeader__title">
-              الروابط المحفوظة
-            </h2>
+    <div className="adminPage" dir="rtl">
+      <header className="adminHeader">
+        <div className="adminHeader__inner">
+          <div className="adminHeader__brand">
+            <img
+              src="/images/ajeer-logo.png"
+              alt="أجير"
+              className="adminHeader__logo"
+            />
+            <span className="adminHeader__divider" aria-hidden="true" />
+            <h1 className="adminHeader__title">الروابط المحفوظة</h1>
             <span className="adminModalHeader__count">{items.length}</span>
-            {isLoading ? (
-              <span className="adminModalHeader__loading">جاري التحديث...</span>
-            ) : null}
           </div>
 
-          <div className="adminModalHeader__controls">
+          <div className="adminHeader__actions">
+            <a href={backToAdminHref} className="adminBtn adminBtn--outline">
+              ← العودة إلى لوحة التصاريح
+            </a>
+            <Link href="/" className="adminBtn adminBtn--navy">
+              {ADMIN_COPY.viewMainPageLabel}
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <main className="adminContainer">
+        <section className="adminCard adminSavedScreenCard">
+          <div className="adminSavedScreenToolbar">
+            <div className="adminModalHeader__titleGroup">
+              <h2 className="adminModalHeader__title">
+                جميع التصاريح والروابط المحفوظة
+              </h2>
+              <span className="adminModalHeader__count">{items.length}</span>
+              {isLoadingNotices ? (
+                <span className="adminModalHeader__loading">
+                  جاري التحميل...
+                </span>
+              ) : null}
+            </div>
+
             <div
               className="adminViewSwitch"
               role="group"
@@ -212,22 +240,11 @@ export function AdminSavedLinksModal({
                 </svg>
               </button>
             </div>
-
-            <button
-              type="button"
-              className="adminModalCloseBtn"
-              aria-label="إغلاق"
-              onClick={onClose}
-            >
-              ✕
-            </button>
           </div>
-        </div>
 
-        <div className="adminModalBody">
           {items.length === 0 ? (
             <div className="adminModalEmpty">
-              {isLoading
+              {isLoadingNotices
                 ? "جاري جلب الروابط من Firebase و Google Drive..."
                 : "لا توجد روابط محفوظة بعد."}
             </div>
@@ -288,17 +305,7 @@ export function AdminSavedLinksModal({
                         type="button"
                         className="adminSavedActionBtn adminSavedActionBtn--edit"
                         disabled={isDeleting}
-                        onClick={() => {
-                          onEditItem(item.token, {
-                            cloudNoticeId: item.cloudRecord?.id,
-                            driveFileId: item.cloudRecord?.driveFileId,
-                            driveFolderId: item.cloudRecord?.driveFolderId,
-                            driveAccountEmail:
-                              item.cloudRecord?.driveAccountEmail,
-                            localItemId: item.localItem?.id,
-                            originalToken: item.token,
-                          });
-                        }}
+                        onClick={() => handleEdit(item)}
                       >
                         تعديل
                       </button>
@@ -311,7 +318,7 @@ export function AdminSavedLinksModal({
                             : "adminSavedActionBtn adminSavedActionBtn--copy"
                         }
                         disabled={isDeleting}
-                        onClick={() => onCopyToken(item.token, item.key)}
+                        onClick={() => void copyShareUrl(item.token, item.key)}
                       >
                         {copiedId === item.key ? "تم النسخ ✓" : "نسخ"}
                       </button>
@@ -320,13 +327,7 @@ export function AdminSavedLinksModal({
                         type="button"
                         className="adminSavedActionBtn adminSavedActionBtn--delete"
                         disabled={isDeleting}
-                        onClick={() => {
-                          setDeletingKey(item.key);
-                          void onDeleteItem({
-                            cloudRecord: item.cloudRecord,
-                            localItem: item.localItem,
-                          }).finally(() => setDeletingKey(null));
-                        }}
+                        onClick={() => void handleDelete(item)}
                       >
                         {isDeleting ? "جاري الحذف..." : "حذف"}
                       </button>
@@ -336,8 +337,26 @@ export function AdminSavedLinksModal({
               })}
             </div>
           )}
-        </div>
-      </div>
+        </section>
+      </main>
     </div>
+  );
+}
+
+/**
+ * Full-screen Saved Links manager page mounted at `/next/saved` routes.
+ */
+export function AdminSavedLinksPage({
+  initialToken,
+}: {
+  initialToken?: string;
+}) {
+  const resolvedToken = useRouteToken(initialToken);
+
+  return (
+    <AdminSavedLinksContent
+      key={resolvedToken ?? "default"}
+      initialToken={resolvedToken}
+    />
   );
 }

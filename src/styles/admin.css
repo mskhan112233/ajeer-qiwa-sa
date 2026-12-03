@@ -1001,41 +1001,21 @@
   flex-wrap: wrap;
 }
 
-/* Fullscreen Interactive Saved Links Modal */
-.adminModalOverlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  background: rgba(15, 23, 42, 0.56);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.adminModalPanel {
-  width: 100%;
-  max-width: 980px;
-  max-height: calc(100vh - 40px);
-  background: #ffffff;
-  border-radius: 18px;
-  border: 1px solid #d5dde5;
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+/* Fullscreen Saved Links Screen (/next/saved) */
+.adminSavedScreenCard {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  gap: 18px;
 }
 
-.adminModalHeader {
-  padding: 18px 22px;
-  border-bottom: 1px solid #e2e8f0;
-  background: linear-gradient(135deg, #f8fafc 0%, #ffffff 100%);
+.adminSavedScreenToolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #e2e8f0;
 }
 
 .adminModalHeader__titleGroup {
@@ -1117,35 +1097,6 @@
 .adminViewIconBtn--active:hover {
   background: #145a3e;
   color: #ffffff;
-}
-
-.adminModalCloseBtn {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #1f2548;
-  font-size: 16px;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.adminModalCloseBtn:hover {
-  border-color: #9f2f23;
-  color: #9f2f23;
-  background: #fef2f2;
-}
-
-.adminModalBody {
-  padding: 20px 22px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
 }
 
 .adminModalEmpty {
@@ -1296,20 +1247,6 @@
 }
 
 @media (max-width: 639.98px) {
-  .adminModalOverlay {
-    padding: 10px;
-  }
-
-  .adminModalPanel {
-    max-height: calc(100vh - 20px);
-    border-radius: 14px;
-  }
-
-  .adminModalHeader,
-  .adminModalBody {
-    padding: 14px;
-  }
-
   .adminSavedLinksGrid {
     grid-template-columns: minmax(0, 1fr);
   }

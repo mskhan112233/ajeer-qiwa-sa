@@ -1,30 +1,23 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
 import { AdminFieldInput } from "@/components/admin/AdminFieldInput";
 import { AdminGeneratedLinkCard } from "@/components/admin/AdminGeneratedLinkCard";
 import { AdminLivePreview } from "@/components/admin/AdminLivePreview";
-import { AdminRecentLinks } from "@/components/admin/AdminRecentLinks";
-import { AdminSavedLinksModal } from "@/components/admin/AdminSavedLinksModal";
 import { AdminStatusSelector } from "@/components/admin/AdminStatusSelector";
 import { ADMIN_COPY, ADMIN_GENDER_SUGGESTIONS } from "@/data/adminData";
-import { useAdminNoticeBuilder } from "@/hooks/useAdminNoticeBuilder";
+import {
+  savePendingEditTarget,
+  useAdminNoticeBuilder,
+} from "@/hooks/useAdminNoticeBuilder";
 import { useCloudStorageSync } from "@/hooks/useCloudStorageSync";
 import { useRouteToken } from "@/hooks/useRouteToken";
-import type {
-  AdminRecentLinkItem,
-  NoticeEditTarget,
-  SyncedNoticeRecord,
-} from "@/types/verification";
 
 interface AdminPanelPageProps {
   initialToken?: string;
 }
 
 function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
-  const [isSavedModalOpen, setIsSavedModalOpen] = useState<boolean>(false);
-
   const {
     formData,
     token,
@@ -38,29 +31,18 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     editingTarget,
     setEditingTarget,
     clearEditingTarget,
-    recentLinks,
     updateField,
     switchStatus,
     resetDefaults,
     saveCurrentToHistory,
     copyShareUrl,
-    loadHistoryToken,
-    removeHistoryItem,
-    clearHistory,
   } = useAdminNoticeBuilder(initialToken);
 
-  const {
-    isLoadingNotices,
-    cloudNotices,
-    syncNoticeToCloud,
-    deleteCloudNotice,
-    quickLoadCloudLinks,
-  } = useCloudStorageSync();
+  const { syncNoticeToCloud } = useCloudStorageSync();
 
-  const handleOpenSavedModal = () => {
-    setIsSavedModalOpen(true);
-    void quickLoadCloudLinks();
-  };
+  const savedPageHref = initialToken
+    ? `/notice-verification/${initialToken}/next/saved`
+    : "/next/saved";
 
   const handleSaveAndSync = () => {
     const targetSnapshot = editingTarget;
@@ -73,45 +55,18 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
       requireInteractiveAuth: false,
     }).then((savedRecord) => {
       if (savedRecord && targetSnapshot) {
-        setEditingTarget({
+        const nextTarget = {
           cloudNoticeId: savedRecord.id,
           driveFileId: savedRecord.driveFileId,
           driveFolderId: savedRecord.driveFolderId,
           driveAccountEmail: savedRecord.driveAccountEmail,
           localItemId: targetSnapshot.localItemId,
           originalToken: savedRecord.token,
-        });
+        };
+        setEditingTarget(nextTarget);
+        savePendingEditTarget(nextTarget);
       }
     });
-  };
-
-  const handleEditSavedItem = (
-    itemToken: string,
-    target: NoticeEditTarget
-  ) => {
-    loadHistoryToken(itemToken, target);
-    setIsSavedModalOpen(false);
-    if (typeof window !== "undefined") {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }
-  };
-
-  const handleDeleteSavedItem = async (target: {
-    cloudRecord?: SyncedNoticeRecord;
-    localItem?: AdminRecentLinkItem;
-  }) => {
-    if (target.cloudRecord) {
-      const ok = await deleteCloudNotice(target.cloudRecord);
-      if (!ok) {
-        return;
-      }
-    }
-
-    if (target.localItem) {
-      removeHistoryItem(target.localItem.id, target.localItem.token);
-    } else if (target.cloudRecord) {
-      removeHistoryItem(target.cloudRecord.id, target.cloudRecord.token);
-    }
   };
 
   return (
@@ -130,10 +85,9 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
           </div>
 
           <div className="adminHeader__actions">
-            <button
-              type="button"
+            <a
+              href={savedPageHref}
               className="adminBtn adminBtn--primary adminBtn--savedTrigger"
-              onClick={handleOpenSavedModal}
             >
               <svg
                 width="17"
@@ -152,7 +106,7 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
                 <rect x="14" y="14" width="7" height="7" rx="1.5" />
               </svg>
               <span>الروابط المحفوظة</span>
-            </button>
+            </a>
             <button
               type="button"
               className="adminBtn adminBtn--outline"
@@ -461,32 +415,9 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
             />
 
             <AdminLivePreview content={previewContent} />
-
-            <AdminRecentLinks
-              items={recentLinks}
-              copiedId={copiedId}
-              onCopyItem={(itemToken, itemId) =>
-                void copyShareUrl(itemToken, itemId)
-              }
-              onLoadItem={loadHistoryToken}
-              onRemoveItem={removeHistoryItem}
-              onClearAll={clearHistory}
-            />
           </aside>
         </div>
       </main>
-
-      <AdminSavedLinksModal
-        isOpen={isSavedModalOpen}
-        isLoading={isLoadingNotices}
-        cloudNotices={cloudNotices}
-        localLinks={recentLinks}
-        copiedId={copiedId}
-        onClose={() => setIsSavedModalOpen(false)}
-        onCopyToken={(itemToken, key) => void copyShareUrl(itemToken, key)}
-        onEditItem={handleEditSavedItem}
-        onDeleteItem={handleDeleteSavedItem}
-      />
     </div>
   );
 }

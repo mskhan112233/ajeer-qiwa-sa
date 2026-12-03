@@ -26,7 +26,66 @@ import {
 import { buildVerificationContentFromForm } from "@/utils/verificationBuilder";
 
 const EMPTY_RECENT_LINKS: AdminRecentLinkItem[] = [];
+const PENDING_EDIT_TARGET_KEY = "ajeer_pending_edit_target_v1";
 const historyListeners = new Set<() => void>();
+
+/**
+ * Persists an edit target in sessionStorage for cross-route editing from `/next/saved` to `/next`.
+ */
+export function savePendingEditTarget(target: NoticeEditTarget): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  try {
+    window.sessionStorage.setItem(
+      PENDING_EDIT_TARGET_KEY,
+      JSON.stringify(target)
+    );
+  } catch {
+    // Ignore storage quota restrictions cleanly.
+  }
+}
+
+/**
+ * Reads a matching pending edit target when opening `/notice-verification/<token>/next`.
+ */
+export function readPendingEditTarget(
+  token?: string
+): NoticeEditTarget | null {
+  if (typeof window === "undefined" || !token) {
+    return null;
+  }
+
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_EDIT_TARGET_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as NoticeEditTarget;
+    if (parsed && parsed.originalToken === token) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clears any pending cross-route edit target from sessionStorage.
+ */
+export function clearPendingEditTarget(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  try {
+    window.sessionStorage.removeItem(PENDING_EDIT_TARGET_KEY);
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
 
 let cachedRawHistory: string | null = null;
 let cachedParsedHistory: AdminRecentLinkItem[] = EMPTY_RECENT_LINKS;
@@ -155,7 +214,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [generatedNotice, setGeneratedNotice] = useState<boolean>(false);
   const [editingTarget, setEditingTarget] = useState<NoticeEditTarget | null>(
-    null
+    () => readPendingEditTarget(initialToken)
   );
 
   const origin = useSyncExternalStore(
@@ -227,10 +286,12 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const resetDefaults = useCallback(() => {
     setFormData({ ...DEFAULT_ADMIN_FORM_DATA });
     setEditingTarget(null);
+    clearPendingEditTarget();
   }, []);
 
   const clearEditingTarget = useCallback(() => {
     setEditingTarget(null);
+    clearPendingEditTarget();
   }, []);
 
   const saveCurrentToHistory = useCallback(() => {
@@ -295,6 +356,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
           (targetToken && editingTarget.originalToken === targetToken))
       ) {
         setEditingTarget(null);
+        clearPendingEditTarget();
       }
     },
     [editingTarget, recentLinks]

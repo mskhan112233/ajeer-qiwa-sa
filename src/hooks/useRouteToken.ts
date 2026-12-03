@@ -15,7 +15,8 @@ function subscribeLocationChange(callback: () => void): () => void {
 
 /**
  * Extracts a verification token segment from `/notice-verification/<token>`,
- * `/notice-verification/<token>/next`, or `/notice-verification/<token>/next/connect` URLs.
+ * `/notice-verification/<token>/next`, `/notice-verification/<token>/next/connect`,
+ * or `/notice-verification/<token>/next/saved` URLs.
  */
 export function extractNoticeTokenFromPath(
   pathname: string
@@ -40,12 +41,12 @@ export function extractNoticeTokenFromPath(
 
   const isVerificationPath = segments.length === 1;
   const isAdminPath = segments.length === 2 && segments[1] === "next";
-  const isConnectPath =
+  const isSubAdminPath =
     segments.length === 3 &&
     segments[1] === "next" &&
-    segments[2] === "connect";
+    (segments[2] === "connect" || segments[2] === "saved");
 
-  if (isVerificationPath || isAdminPath || isConnectPath) {
+  if (isVerificationPath || isAdminPath || isSubAdminPath) {
     try {
       return decodeURIComponent(segments[0]);
     } catch {
