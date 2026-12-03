@@ -44,6 +44,7 @@ import {
 } from "@/utils/googleDriveSync";
 import {
   encodeAdminNoticeToken,
+  extractCompactPermitSeed,
   noticeTokenToFormData,
   parseNoticeToken,
 } from "@/utils/noticeToken";
@@ -372,13 +373,26 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     })();
 
     if (targetNoticeId.length >= 16 || hasFirebaseSession) {
-      void fetchSingleNoticeByIdFromFirestore(targetNoticeId)
-        .then((record) => {
-          if (!cancelled && !userEditedRef.current && record?.form) {
-            setFormData(record.form);
+      const candidateIds = [targetNoticeId];
+      if (!decoded.nid && decoded.id?.trim()) {
+        const stripped = decoded.id.trim();
+        for (const fallbackHint of [`TQ${stripped}`, "permit"]) {
+          const altId = buildFirestoreNoticeId(initialToken, fallbackHint);
+          if (altId.length >= 16 && !candidateIds.includes(altId)) {
+            candidateIds.push(altId);
           }
-        })
-        .catch(() => undefined);
+        }
+      }
+
+      void (async () => {
+        for (const candidateId of candidateIds) {
+          const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
+          if (record?.form && !cancelled && !userEditedRef.current) {
+            setFormData(record.form);
+            return;
+          }
+        }
+      })().catch(() => undefined);
     }
 
     const activeSessions = listActiveDriveSessionEntries();
@@ -494,7 +508,8 @@ export function useAdminNoticeBuilder(initialToken?: string) {
 
   const saveCurrentToHistory = useCallback(() => {
     const permitNumber = formData.permitNumber.trim() || "-";
-    const noticeId = buildFirestoreNoticeId(token, permitNumber);
+    const idSeed = extractCompactPermitSeed(formData.permitNumber);
+    const noticeId = buildFirestoreNoticeId(token, idSeed);
     const nowIso = new Date().toISOString();
 
     const nextItem: AdminRecentLinkItem = {

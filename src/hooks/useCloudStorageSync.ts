@@ -72,6 +72,7 @@ import {
   listDriveNoticeBackupsPage,
   upsertNoticeInGoogleDrive,
 } from "@/utils/googleDriveSync";
+import { extractCompactPermitSeed } from "@/utils/noticeToken";
 
 const CLOUD_LOAD_PAGE_SIZE = 12;
 const DRIVE_DOWNLOAD_BATCH_SIZE = 4;
@@ -1025,7 +1026,14 @@ export function useCloudStorageSync() {
 
   const addBackupDriveAccount = useCallback(
     async (emailHint?: string) => {
-      if (!adminUser) {
+      const auth = getFirebaseAuth();
+      await auth.authStateReady().catch(() => undefined);
+      const activeUser =
+        adminUser ??
+        (auth.currentUser && isAuthorizedAdminEmail(auth.currentUser.email)
+          ? auth.currentUser
+          : null);
+      if (!activeUser) {
         return connectGoogleDrive();
       }
 
@@ -1052,7 +1060,7 @@ export function useCloudStorageSync() {
           ...existingAccounts.filter((item) => item.id !== savedEntry.id),
         ].sort((a, b) => a.priority - b.priority);
         updateDriveAccountsState(merged);
-        void reconcilePendingQueue(adminUser, merged);
+        void reconcilePendingQueue(activeUser, merged);
 
         setStatus({
           phase:
@@ -1222,13 +1230,24 @@ export function useCloudStorageSync() {
       existingTarget?: NoticeEditTarget | null;
       requireInteractiveAuth?: boolean;
     }): Promise<SyncedNoticeRecord | null> => {
-      let currentUser = adminUser ?? getFirebaseAuth().currentUser;
+      const auth = getFirebaseAuth();
+      await auth.authStateReady().catch(() => undefined);
+      const restoredUser =
+        auth.currentUser && isAuthorizedAdminEmail(auth.currentUser.email)
+          ? auth.currentUser
+          : null;
+      let currentUser = adminUser ?? restoredUser;
+      if (currentUser && !adminUser) {
+        setAdminUser(currentUser);
+      }
+
       let candidateAccounts = buildCandidateDriveAccounts(
         driveAccountsRef.current
       );
       const hasAnyDriveToken = listActiveDriveSessionEntries().length > 0;
 
       const permitNumber = params.formData.permitNumber.trim() || "permit";
+      const idSeed = extractCompactPermitSeed(params.formData.permitNumber);
       const currentList =
         cloudNotices.length > 0 ? cloudNotices : loadCachedCloudNotices();
       const matchedByToken = currentList.find(
@@ -1241,10 +1260,10 @@ export function useCloudStorageSync() {
         Boolean(params.existingTarget?.originalToken) &&
         params.existingTarget?.originalToken !== params.token;
       const noticeId = tokenChangedDuringEdit
-        ? buildFirestoreNoticeId(params.token, permitNumber)
+        ? buildFirestoreNoticeId(params.token, idSeed)
         : params.existingTarget?.cloudNoticeId ||
           matchedByToken?.id ||
-          buildFirestoreNoticeId(params.token, permitNumber);
+          buildFirestoreNoticeId(params.token, idSeed);
 
       if (!currentUser && !hasAnyDriveToken) {
         if (!params.requireInteractiveAuth) {
@@ -1269,14 +1288,29 @@ export function useCloudStorageSync() {
         );
       } else if (
         currentUser &&
-        candidateAccounts.length === 0 &&
-        params.requireInteractiveAuth
+        params.requireInteractiveAuth &&
+        (candidateAccounts.length === 0 || !hasAnyDriveToken)
       ) {
-        const connected = await connectGoogleDrive();
-        if (connected) {
-          candidateAccounts = buildCandidateDriveAccounts(
-            await fetchDriveAccountsFromFirestore().catch(() => [])
-          );
+        if (candidateAccounts.length === 0) {
+          const connected = await connectGoogleDrive();
+          if (connected) {
+            candidateAccounts = buildCandidateDriveAccounts(
+              await fetchDriveAccountsFromFirestore().catch(() => [])
+            );
+          }
+        } else {
+          const primaryHint =
+            candidateAccounts[0]?.email ||
+            currentUser.email ||
+            AUTHORIZED_ADMIN_EMAIL;
+          const reconnected = await addBackupDriveAccount(primaryHint);
+          if (reconnected) {
+            candidateAccounts = buildCandidateDriveAccounts(
+              await fetchDriveAccountsFromFirestore().catch(
+                () => driveAccountsRef.current
+              )
+            );
+          }
         }
       }
 
@@ -1628,6 +1662,7 @@ export function useCloudStorageSync() {
       return null;
     },
     [
+      addBackupDriveAccount,
       adminUser,
       cloudNotices,
       connectGoogleDrive,

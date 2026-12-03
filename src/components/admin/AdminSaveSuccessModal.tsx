@@ -19,6 +19,7 @@ interface AdminSaveSuccessModalProps {
   connectPageHref: string;
   isCopied: boolean;
   onCopy: () => void;
+  onSyncNow: () => void;
   onClose: () => void;
 }
 
@@ -33,6 +34,7 @@ export function AdminSaveSuccessModal({
   connectPageHref,
   isCopied,
   onCopy,
+  onSyncNow,
   onClose,
 }: AdminSaveSuccessModalProps) {
   useEffect(() => {
@@ -64,14 +66,14 @@ export function AdminSaveSuccessModal({
   const isLocalOnly = !popup.isSaving && !record;
 
   const modalTitle = popup.isSaving
-    ? "جاري حفظ البيانات والرابط..."
+    ? "جاري الحفظ في Firebase و Google Drive..."
     : hasFirestore && hasDrive
       ? "تم الحفظ في Google Drive و Firebase بنجاح"
       : hasFirestore
-        ? "تم الحفظ في Firebase بنجاح"
+        ? "تم الحفظ في Firebase بنجاح (بانتظار Google Drive)"
         : hasDrive
-          ? "تم الحفظ في Google Drive بنجاح"
-          : "تم إنشاء الرابط وحفظه بنجاح";
+          ? "تم الحفظ في Google Drive فقط — يلزم الحفظ في Firebase"
+          : "الرابط محفوظ محلياً فقط — اربط Firebase و Google Drive";
 
   return (
     <div
@@ -180,10 +182,34 @@ export function AdminSaveSuccessModal({
           {popup.shareUrl}
         </div>
 
+        {!popup.isSaving && !hasFirestore ? (
+          <div className="adminSavePopup__warningBox" role="alert">
+            تنبيه: بيانات العامل والمنشأة لم تُرفع إلى Firebase بعد، ولذلك قد
+            تظهر فارغة (<code>-</code>) لمن يفتح الرابط من جهاز آخر حتى تضغط
+            على زر الربط والحفظ أدناه.
+          </div>
+        ) : null}
+
         <div className="adminSavePopup__actions">
+          {!popup.isSaving && (!hasFirestore || !hasDrive) ? (
+            <button
+              type="button"
+              className="adminBtn adminBtn--primary adminSavePopup__syncBtn"
+              onClick={onSyncNow}
+            >
+              {!hasFirestore
+                ? "ربط وحفظ الآن في Firebase و Google Drive"
+                : "ربط وحفظ في Google Drive أيضاً"}
+            </button>
+          ) : null}
+
           <button
             type="button"
-            className="adminBtn adminBtn--primary"
+            className={
+              !popup.isSaving && !hasFirestore
+                ? "adminBtn adminBtn--outline"
+                : "adminBtn adminBtn--primary"
+            }
             onClick={onCopy}
           >
             {isCopied ? "تم نسخ الرابط ✓" : "نسخ الرابط"}
@@ -204,7 +230,7 @@ export function AdminSaveSuccessModal({
         {!popup.isSaving && (!hasFirestore || !hasDrive) ? (
           <div className="adminSavePopup__connectHint">
             <a href={connectPageHref} className="adminCloudAlert__link">
-              ربط / تحديث حسابات Firebase و Google Drive من هنا ↗
+              أو إدارة الحسابات والنسخ الاحتياطي من صفحة /connect ↗
             </a>
           </div>
         ) : null}

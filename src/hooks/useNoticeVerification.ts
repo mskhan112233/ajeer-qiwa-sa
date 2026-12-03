@@ -115,14 +115,29 @@ export function useNoticeVerification(token?: string): {
     })();
 
     if (targetNoticeId.length >= 16 || hasFirebaseSession) {
-      void fetchSingleNoticeByIdFromFirestore(targetNoticeId)
-        .then((record) =>
-          applyRemoteForm(
-            record?.form,
-            record?.updatedAt || record?.syncedAt || ""
-          )
-        )
-        .catch(() => undefined);
+      const candidateIds = [targetNoticeId];
+      if (!tokenPreview.nid && tokenPreview.id?.trim()) {
+        const stripped = tokenPreview.id.trim();
+        for (const fallbackHint of [`TQ${stripped}`, "permit"]) {
+          const altId = buildFirestoreNoticeId(effectiveToken, fallbackHint);
+          if (altId.length >= 16 && !candidateIds.includes(altId)) {
+            candidateIds.push(altId);
+          }
+        }
+      }
+
+      void (async () => {
+        for (const candidateId of candidateIds) {
+          const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
+          if (record?.form) {
+            applyRemoteForm(
+              record.form,
+              record.updatedAt || record.syncedAt || ""
+            );
+            return;
+          }
+        }
+      })().catch(() => undefined);
     }
 
     const activeSessions = listActiveDriveSessionEntries();
@@ -156,7 +171,13 @@ export function useNoticeVerification(token?: string): {
     return () => {
       cancelled = true;
     };
-  }, [effectiveToken, shouldRaceCloudProviders, targetNoticeId]);
+  }, [
+    effectiveToken,
+    shouldRaceCloudProviders,
+    targetNoticeId,
+    tokenPreview.id,
+    tokenPreview.nid,
+  ]);
 
   const content =
     liveFormOverride && liveFormOverride.token === effectiveToken

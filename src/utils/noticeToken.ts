@@ -184,6 +184,14 @@ function readOptionalString(
 }
 
 /**
+ * Normalizes a permit number into the canonical compact ID seed used in both
+ * compact JWT claims (`payload.i`) and Cloud Firestore notice document IDs.
+ */
+export function extractCompactPermitSeed(permitNumber: string): string {
+  return permitNumber.replace(/^TQ/i, "").trim() || "6332223";
+}
+
+/**
  * Encodes core verification claims into an ultra-compact ~120-char HS256 JWT token
  * while full permit details persist in Firebase Cloud Firestore & Google Drive.
  */
@@ -191,7 +199,7 @@ export function encodeAdminNoticeToken(
   data: AdminNoticeFormData,
   issuedAtSeconds = 1791794057
 ): string {
-  const cleanId = data.permitNumber.replace(/^TQ/i, "").trim() || "6332223";
+  const cleanId = extractCompactPermitSeed(data.permitNumber);
   const iat =
     typeof issuedAtSeconds === "number" && Number.isFinite(issuedAtSeconds)
       ? Math.floor(issuedAtSeconds)

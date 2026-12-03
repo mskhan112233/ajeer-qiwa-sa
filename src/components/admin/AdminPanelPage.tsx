@@ -61,6 +61,57 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     ? `/notice-verification/${initialToken}/next/connect`
     : "/next/connect";
 
+  const executeCloudSyncForPopup = (params: {
+    tokenSnapshot: string;
+    shareUrlSnapshot: string;
+    targetSnapshot: typeof editingTarget;
+    requireInteractiveAuth: boolean;
+  }) => {
+    void syncNoticeToCloud({
+      formData,
+      token: params.tokenSnapshot,
+      shareUrl: params.shareUrlSnapshot,
+      existingTarget: params.targetSnapshot,
+      requireInteractiveAuth: params.requireInteractiveAuth,
+    })
+      .then((savedRecord) => {
+        setSavePopup((prev) =>
+          prev.token === params.tokenSnapshot
+            ? {
+                ...prev,
+                isSaving: false,
+                savedRecord: savedRecord ?? prev.savedRecord ?? null,
+              }
+            : prev
+        );
+
+        if (savedRecord && params.targetSnapshot) {
+          const nextTarget = {
+            cloudNoticeId: savedRecord.id,
+            driveFileId: savedRecord.driveFileId,
+            driveFolderId: savedRecord.driveFolderId,
+            driveAccountEmail: savedRecord.driveAccountEmail,
+            localItemId: params.targetSnapshot.localItemId,
+            originalToken: savedRecord.token,
+            formData: savedRecord.form,
+          };
+          setEditingTarget(nextTarget);
+          savePendingEditTarget(nextTarget);
+        }
+      })
+      .catch(() => {
+        setSavePopup((prev) =>
+          prev.token === params.tokenSnapshot
+            ? {
+                ...prev,
+                isSaving: false,
+                savedRecord: prev.savedRecord ?? null,
+              }
+            : prev
+        );
+      });
+  };
+
   const handleSaveAndSync = () => {
     const targetSnapshot = editingTarget;
     const tokenSnapshot = token;
@@ -79,45 +130,30 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
       savedRecord: null,
     });
 
-    void syncNoticeToCloud({
-      formData,
-      token: tokenSnapshot,
-      shareUrl: shareUrlSnapshot,
-      existingTarget: targetSnapshot,
+    executeCloudSyncForPopup({
+      tokenSnapshot,
+      shareUrlSnapshot,
+      targetSnapshot,
       requireInteractiveAuth: false,
-    })
-      .then((savedRecord) => {
-        setSavePopup((prev) =>
-          prev.token === tokenSnapshot
-            ? {
-                ...prev,
-                isSaving: false,
-                savedRecord: savedRecord ?? null,
-              }
-            : prev
-        );
+    });
+  };
 
-        if (savedRecord && targetSnapshot) {
-          const nextTarget = {
-            cloudNoticeId: savedRecord.id,
-            driveFileId: savedRecord.driveFileId,
-            driveFolderId: savedRecord.driveFolderId,
-            driveAccountEmail: savedRecord.driveAccountEmail,
-            localItemId: targetSnapshot.localItemId,
-            originalToken: savedRecord.token,
-            formData: savedRecord.form,
-          };
-          setEditingTarget(nextTarget);
-          savePendingEditTarget(nextTarget);
-        }
-      })
-      .catch(() => {
-        setSavePopup((prev) =>
-          prev.token === tokenSnapshot
-            ? { ...prev, isSaving: false, savedRecord: null }
-            : prev
-        );
-      });
+  const handleSyncPopupToCloud = () => {
+    const tokenSnapshot = savePopup.token || token;
+    const shareUrlSnapshot = savePopup.shareUrl || fullShareUrl;
+    const targetSnapshot = editingTarget;
+
+    setSavePopup((prev) => ({
+      ...prev,
+      isSaving: true,
+    }));
+
+    executeCloudSyncForPopup({
+      tokenSnapshot,
+      shareUrlSnapshot,
+      targetSnapshot,
+      requireInteractiveAuth: true,
+    });
   };
 
   return (
@@ -478,6 +514,7 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
         connectPageHref={connectPageHref}
         isCopied={copiedId === "popup"}
         onCopy={() => void copyShareUrl(savePopup.token, "popup")}
+        onSyncNow={handleSyncPopupToCloud}
         onClose={() => setSavePopup((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>

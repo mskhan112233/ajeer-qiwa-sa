@@ -1617,3 +1617,19 @@
   padding-top: 2px;
   text-align: center;
 }
+
+.adminSavePopup__warningBox {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  font-weight: 600;
+}
+
+.adminSavePopup__syncBtn {
+  width: 100%;
+  justify-content: center;
+}
