@@ -161,6 +161,20 @@ export function loadDriveTokenSession(email?: string | null): string | null {
 }
 
 /**
+ * Lists all active, non-expired Google Drive OAuth token sessions cached in this browser.
+ */
+export function listActiveDriveSessionEntries(): Array<{
+  email: string;
+  accessToken: string;
+}> {
+  const map = readSessionMap();
+  return Object.entries(map).map(([email, entry]) => ({
+    email,
+    accessToken: entry.accessToken,
+  }));
+}
+
+/**
  * Clears cached Google Drive OAuth token(s) for a specific email or all accounts.
  */
 export function clearDriveTokenSession(email?: string | null): void {

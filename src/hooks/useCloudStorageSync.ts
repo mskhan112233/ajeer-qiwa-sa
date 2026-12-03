@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   AUTHORIZED_ADMIN_EMAIL,
@@ -17,10 +17,25 @@ import type {
   SyncedNoticeRecord,
 } from "@/types/verification";
 import {
+  type CachedDriveBackupPayload,
+  clearAllCloudCaches,
+  getCachedDriveBackup,
+  loadCachedCloudNotices,
+  loadCachedDriveAccounts,
+  loadPendingSyncQueue,
+  removeCachedCloudNotice,
+  removePendingSyncRecord,
+  saveCachedCloudNotices,
+  saveCachedDriveAccounts,
+  setCachedDriveBackup,
+  upsertPendingSyncRecord,
+} from "@/utils/cloudCache";
+import {
   clearDriveTokenSession,
   connectBackupDriveAccountPopup,
   getFirebaseAuth,
   isAuthorizedAdminEmail,
+  listActiveDriveSessionEntries,
   loadDriveTokenSession,
   signInAuthorizedAdminWithDrive,
   signOutAdmin,
@@ -115,6 +130,375 @@ function estimatePayloadBytes(
   }
 }
 
+function mergeTwoNoticeRecords(
+  existing: SyncedNoticeRecord,
+  incoming: SyncedNoticeRecord
+): SyncedNoticeRecord {
+  const useIncomingCore = incoming.updatedAt >= existing.updatedAt;
+  const primary = useIncomingCore ? incoming : existing;
+  const secondary = useIncomingCore ? existing : incoming;
+
+  const resolvedSource: SyncedNoticeRecord["storageSource"] =
+    existing.storageSource === "both" ||
+    incoming.storageSource === "both" ||
+    (existing.storageSource &&
+      incoming.storageSource &&
+      existing.storageSource !== incoming.storageSource)
+      ? "both"
+      : primary.storageSource ?? secondary.storageSource;
+
+  return {
+    ...primary,
+    driveFileId: primary.driveFileId || secondary.driveFileId,
+    driveFolderId: primary.driveFolderId || secondary.driveFolderId,
+    driveFileUrl: primary.driveFileUrl || secondary.driveFileUrl,
+    driveFileName: primary.driveFileName || secondary.driveFileName,
+    driveAccountEmail: primary.driveAccountEmail || secondary.driveAccountEmail,
+    syncedAt: primary.syncedAt || secondary.syncedAt,
+    storageSource: resolvedSource,
+  };
+}
+
+function mergeNoticeLists(
+  baseList: readonly SyncedNoticeRecord[],
+  incomingList: readonly SyncedNoticeRecord[]
+): SyncedNoticeRecord[] {
+  const byId = new Map<string, SyncedNoticeRecord>();
+
+  const upsert = (record: SyncedNoticeRecord) => {
+    const matchedKey = Array.from(byId.entries()).find(
+      ([id, existing]) =>
+        id === record.id || (record.token && existing.token === record.token)
+    )?.[0];
+
+    if (!matchedKey) {
+      byId.set(record.id, record);
+      return;
+    }
+
+    const merged = mergeTwoNoticeRecords(byId.get(matchedKey)!, record);
+    if (matchedKey !== merged.id) {
+      byId.delete(matchedKey);
+    }
+    byId.set(merged.id, merged);
+  };
+
+  for (const item of baseList) {
+    upsert(item);
+  }
+  for (const item of incomingList) {
+    upsert(item);
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, 60);
+}
+
+function mapDriveBackupToNoticeRecord(params: {
+  backup: CachedDriveBackupPayload | null;
+  fileId: string;
+  fileName: string;
+  fileUrl: string;
+  folderId: string;
+  fallbackEmail: string;
+  storageSource: "both" | "drive";
+}): SyncedNoticeRecord | null {
+  const { backup, fileId, fileName, fileUrl, folderId, fallbackEmail } = params;
+  if (!backup?.token || !backup.noticeData) {
+    return null;
+  }
+
+  const permitNumber =
+    backup.permitNumber || backup.noticeData.permitNumber.trim() || "permit";
+  const noticeId =
+    backup.id || buildFirestoreNoticeId(backup.token, permitNumber);
+  const syncedAt = backup.syncedAt || new Date().toISOString();
+
+  return {
+    id: noticeId,
+    status:
+      backup.status ??
+      (backup.noticeData.state === "invalid" ? "invalid" : "valid"),
+    permitNumber,
+    token: backup.token,
+    shareUrl: backup.shareUrl || `/notice-verification/${backup.token}`,
+    ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+    form: { ...backup.noticeData },
+    driveFileId: fileId,
+    driveFolderId: backup.driveFolderId || folderId,
+    driveFileUrl: fileUrl,
+    driveFileName: fileName,
+    driveAccountEmail: backup.driveAccountEmail || fallbackEmail,
+    syncedAt,
+    storageSource: params.storageSource,
+    createdAt: syncedAt,
+    updatedAt: syncedAt,
+  };
+}
+
+function buildCandidateDriveAccounts(
+  knownAccounts: readonly DriveAccountEntry[]
+): DriveAccountEntry[] {
+  const mergedMap = new Map<string, DriveAccountEntry>();
+  const seed = [...knownAccounts, ...loadCachedDriveAccounts()];
+
+  for (const acc of seed) {
+    mergedMap.set(acc.email.toLowerCase(), acc);
+  }
+
+  const nowIso = new Date().toISOString();
+  for (const session of listActiveDriveSessionEntries()) {
+    const emailLower = session.email.toLowerCase();
+    if (!mergedMap.has(emailLower)) {
+      mergedMap.set(emailLower, {
+        id: buildDriveAccountId(emailLower),
+        email: emailLower,
+        priority: mergedMap.size,
+        folderId: "",
+        folderName: GOOGLE_DRIVE_FOLDER_NAME,
+        folderUrl: "",
+        storageLimitBytes: 0,
+        storageUsageBytes: 0,
+        status: "active",
+        isPrimary: isAuthorizedAdminEmail(emailLower),
+        ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  return Array.from(mergedMap.values()).sort(
+    (a, b) => a.priority - b.priority
+  );
+}
+
+interface DriveFailoverResult {
+  driveUpload: {
+    fileId: string;
+    fileName: string;
+    fileUrl: string;
+    folderId: string;
+    syncedAt: string;
+  } | null;
+  uploadedAccountEmail: string;
+  updatedAccounts: DriveAccountEntry[];
+  failoverFromEmails: string[];
+  skippedReauthEmails: string[];
+  lastDriveError: unknown;
+  activeFolder: DriveFolderConfig | null;
+}
+
+/**
+ * Uploads notice JSON to Google Drive with quota checks, cached folder fast-path,
+ * and automatic failover across prioritized Gmail accounts.
+ */
+async function uploadNoticeWithDriveFailover(params: {
+  accounts: readonly DriveAccountEntry[];
+  noticeId: string;
+  formData: AdminNoticeFormData;
+  token: string;
+  shareUrl: string;
+  preferredAccountEmail: string;
+  targetDriveFileId?: string;
+  targetDriveAccount?: string;
+  canWriteFirestore: boolean;
+  onTokenInvalidated: () => void;
+}): Promise<DriveFailoverResult> {
+  const {
+    accounts,
+    noticeId,
+    formData,
+    token,
+    shareUrl,
+    preferredAccountEmail,
+    targetDriveFileId,
+    targetDriveAccount,
+    canWriteFirestore,
+    onTokenInvalidated,
+  } = params;
+
+  const estimatedBytes = estimatePayloadBytes(formData, token);
+  const eligibleAccounts = [...accounts]
+    .filter((acc) => acc.status !== "disabled" && acc.status !== "full")
+    .sort((a, b) => {
+      if (preferredAccountEmail) {
+        if (a.email.toLowerCase() === preferredAccountEmail) return -1;
+        if (b.email.toLowerCase() === preferredAccountEmail) return 1;
+      }
+      return a.priority - b.priority;
+    });
+
+  const updatedAccountsMap = new Map<string, DriveAccountEntry>(
+    accounts.map((acc) => [acc.id, acc])
+  );
+  const failoverFromEmails: string[] = [];
+  const skippedReauthEmails: string[] = [];
+  let driveUpload: DriveFailoverResult["driveUpload"] = null;
+  let uploadedAccountEmail = "";
+  let lastDriveError: unknown = null;
+  let activeFolder: DriveFolderConfig | null = null;
+
+  for (const candidate of eligibleAccounts) {
+    const accToken = loadDriveTokenSession(candidate.email);
+    if (!accToken) {
+      skippedReauthEmails.push(candidate.email);
+      continue;
+    }
+
+    try {
+      const [quota, initialFolder] = await Promise.all([
+        fetchDriveStorageQuota(accToken),
+        candidate.folderId
+          ? Promise.resolve({
+              folderId: candidate.folderId,
+              folderName: candidate.folderName || GOOGLE_DRIVE_FOLDER_NAME,
+              folderUrl: candidate.folderUrl || "",
+            })
+          : ensureDriveProjectFolder(accToken, undefined, candidate.email),
+      ]);
+
+      if (isDriveQuotaExhausted(quota, estimatedBytes)) {
+        const localMarkedFull: DriveAccountEntry = {
+          ...candidate,
+          folderId: initialFolder.folderId,
+          folderName: initialFolder.folderName,
+          folderUrl: initialFolder.folderUrl,
+          storageLimitBytes: quota.limitBytes,
+          storageUsageBytes: quota.usageBytes,
+          status: "full",
+          updatedAt: new Date().toISOString(),
+        };
+        updatedAccountsMap.set(localMarkedFull.id, localMarkedFull);
+        if (canWriteFirestore) {
+          void saveDriveAccountToFirestore(localMarkedFull)
+            .then((saved) => updatedAccountsMap.set(saved.id, saved))
+            .catch(() => undefined);
+        }
+        failoverFromEmails.push(candidate.email);
+        continue;
+      }
+
+      const canReuseFileId =
+        targetDriveFileId &&
+        (!targetDriveAccount ||
+          targetDriveAccount.toLowerCase() === candidate.email.toLowerCase())
+          ? targetDriveFileId
+          : undefined;
+
+      let resolvedFolder = initialFolder;
+      let result: DriveFailoverResult["driveUpload"];
+
+      try {
+        result = await upsertNoticeInGoogleDrive({
+          accessToken: accToken,
+          folderId: resolvedFolder.folderId,
+          accountEmail: candidate.email,
+          formData,
+          token,
+          shareUrl,
+          existingFileId: canReuseFileId,
+          noticeId,
+        });
+      } catch (uploadErr) {
+        if (
+          uploadErr instanceof DriveApiError &&
+          uploadErr.status === 404 &&
+          candidate.folderId
+        ) {
+          resolvedFolder = await ensureDriveProjectFolder(
+            accToken,
+            undefined,
+            candidate.email
+          );
+          result = await upsertNoticeInGoogleDrive({
+            accessToken: accToken,
+            folderId: resolvedFolder.folderId,
+            accountEmail: candidate.email,
+            formData,
+            token,
+            shareUrl,
+            existingFileId: undefined,
+            noticeId,
+          });
+        } else {
+          throw uploadErr;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedEntry: DriveAccountEntry = {
+        ...candidate,
+        folderId: resolvedFolder.folderId,
+        folderName: resolvedFolder.folderName || GOOGLE_DRIVE_FOLDER_NAME,
+        folderUrl: resolvedFolder.folderUrl,
+        storageLimitBytes: quota.limitBytes,
+        storageUsageBytes: quota.usageBytes + estimatedBytes,
+        status: "active",
+        updatedAt: nowIso,
+      };
+      updatedAccountsMap.set(updatedEntry.id, updatedEntry);
+
+      activeFolder = {
+        folderId: resolvedFolder.folderId,
+        folderName: resolvedFolder.folderName,
+        folderUrl: resolvedFolder.folderUrl,
+        ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+        updatedAt: nowIso,
+      };
+
+      if (canWriteFirestore) {
+        void saveDriveAccountToFirestore(updatedEntry).catch(() => undefined);
+        void saveDriveFolderSettings(activeFolder).catch(() => undefined);
+      }
+
+      driveUpload = result;
+      uploadedAccountEmail = candidate.email;
+      break;
+    } catch (accErr) {
+      lastDriveError = accErr;
+
+      if (accErr instanceof DriveApiError) {
+        if (accErr.reason === "storageQuotaExceeded") {
+          const markedFull: DriveAccountEntry = {
+            ...candidate,
+            status: "full",
+            updatedAt: new Date().toISOString(),
+          };
+          updatedAccountsMap.set(markedFull.id, markedFull);
+          if (canWriteFirestore) {
+            void saveDriveAccountToFirestore(markedFull).catch(() => undefined);
+          }
+          failoverFromEmails.push(candidate.email);
+          continue;
+        }
+        if (accErr.status === 401) {
+          clearDriveTokenSession(candidate.email);
+          onTokenInvalidated();
+          skippedReauthEmails.push(candidate.email);
+          continue;
+        }
+      }
+      break;
+    }
+  }
+
+  const updatedAccounts = Array.from(updatedAccountsMap.values()).sort(
+    (a, b) => a.priority - b.priority
+  );
+
+  return {
+    driveUpload,
+    uploadedAccountEmail,
+    updatedAccounts,
+    failoverFromEmails,
+    skippedReauthEmails,
+    lastDriveError,
+    activeFolder,
+  };
+}
+
 /**
  * Manages primary Firebase administrator auth (`ajeerqiwaksa9102@gmail.com`),
  * multi-account Google Drive pool (`driveAccounts`), live storage quota checks,
@@ -132,6 +516,63 @@ export function useCloudStorageSync() {
     phase: "idle",
     message: "",
   });
+
+  const driveAccountsRef = useRef<DriveAccountEntry[]>([]);
+
+  const updateDriveAccountsState = useCallback(
+    (
+      updater:
+        | DriveAccountEntry[]
+        | ((prev: DriveAccountEntry[]) => DriveAccountEntry[])
+    ) => {
+      setDriveAccounts((prev) => {
+        const next = (
+          typeof updater === "function" ? updater(prev) : updater
+        )
+          .slice()
+          .sort((a, b) => a.priority - b.priority);
+        driveAccountsRef.current = next;
+        saveCachedDriveAccounts(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const mergeAndCacheNotices = useCallback(
+    (incoming: readonly SyncedNoticeRecord[]) => {
+      if (incoming.length === 0) {
+        return;
+      }
+      setCloudNotices((prev) => {
+        const merged = mergeNoticeLists(prev, incoming);
+        saveCachedCloudNotices(merged);
+        return merged;
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) {
+        return;
+      }
+      const cachedAccounts = loadCachedDriveAccounts();
+      if (cachedAccounts.length > 0) {
+        driveAccountsRef.current = cachedAccounts;
+        setDriveAccounts(cachedAccounts);
+      }
+      const cachedNotices = loadCachedCloudNotices();
+      if (cachedNotices.length > 0) {
+        setCloudNotices(cachedNotices);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const hasLiveSessionForEmail = useCallback(
     (email: string): boolean => {
@@ -214,6 +655,72 @@ export function useCloudStorageSync() {
     []
   );
 
+  const reconcilePendingQueue = useCallback(
+    async (user: User | null, accounts: readonly DriveAccountEntry[]) => {
+      const pending = loadPendingSyncQueue();
+      if (pending.length === 0) {
+        return;
+      }
+
+      const candidates = buildCandidateDriveAccounts(accounts);
+      for (const item of pending) {
+        let needsFirestore = item.needsFirestore;
+        let needsDrive = item.needsDrive;
+
+        let driveOutcome: DriveFailoverResult | null = null;
+        if (needsDrive) {
+          driveOutcome = await uploadNoticeWithDriveFailover({
+            accounts: candidates,
+            noticeId: item.id,
+            formData: item.formData,
+            token: item.token,
+            shareUrl: item.shareUrl,
+            preferredAccountEmail: "",
+            canWriteFirestore: Boolean(user),
+            onTokenInvalidated: () => setSessionTokensVersion((v) => v + 1),
+          });
+          if (driveOutcome.driveUpload) {
+            needsDrive = false;
+            updateDriveAccountsState(driveOutcome.updatedAccounts);
+          }
+        }
+
+        if ((needsFirestore || driveOutcome?.driveUpload) && user) {
+          try {
+            const saved = await saveNoticeToFirestore({
+              existingNoticeId: item.id,
+              formData: item.formData,
+              token: item.token,
+              shareUrl: item.shareUrl,
+              driveFileId: driveOutcome?.driveUpload?.fileId,
+              driveFolderId: driveOutcome?.driveUpload?.folderId,
+              driveFileUrl: driveOutcome?.driveUpload?.fileUrl,
+              driveFileName: driveOutcome?.driveUpload?.fileName,
+              driveAccountEmail: driveOutcome?.uploadedAccountEmail || undefined,
+              syncedAt: driveOutcome?.driveUpload?.syncedAt,
+            });
+            needsFirestore = false;
+            mergeAndCacheNotices([{ ...saved, storageSource: saved.driveFileId ? "both" : "firebase" }]);
+          } catch {
+            // Leave queued silently until Firestore becomes reachable.
+          }
+        }
+
+        if (!needsFirestore && !needsDrive) {
+          removePendingSyncRecord(item.id);
+        } else {
+          upsertPendingSyncRecord({
+            ...item,
+            needsFirestore,
+            needsDrive,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    },
+    [mergeAndCacheNotices, updateDriveAccountsState]
+  );
+
   const refreshCloudState = useCallback(
     async (user: User) => {
       try {
@@ -222,7 +729,12 @@ export function useCloudStorageSync() {
           fetchDriveAccountsFromFirestore(),
           fetchNoticesFromFirestore(25),
         ]);
-        setCloudNotices(notices);
+        mergeAndCacheNotices(
+          notices.map((n) => ({
+            ...n,
+            storageSource: n.driveFileId ? "both" : "firebase",
+          }))
+        );
 
         if (savedFolder) {
           setDriveFolder(savedFolder);
@@ -244,41 +756,43 @@ export function useCloudStorageSync() {
           });
           currentAccounts = [seeded];
         } else {
-          // Refresh live quota cleanly for any accounts with active OAuth tokens.
-          const refreshed: DriveAccountEntry[] = [];
-          for (const account of currentAccounts) {
-            const cachedToken = loadDriveTokenSession(account.email);
-            if (!cachedToken) {
-              refreshed.push(account);
-              continue;
-            }
-            try {
-              const updated = await registerOrUpdateDriveAccount({
-                email: account.email,
-                accessToken: cachedToken,
-                existingAccounts: currentAccounts,
-                forcePriority: account.priority,
-                isPrimary: account.isPrimary,
-              });
-              refreshed.push(updated);
-            } catch (accErr) {
-              if (accErr instanceof DriveApiError && accErr.status === 401) {
-                clearDriveTokenSession(account.email);
-                setSessionTokensVersion((v) => v + 1);
+          currentAccounts = await Promise.all(
+            currentAccounts.map(async (account) => {
+              const cachedToken = loadDriveTokenSession(account.email);
+              if (!cachedToken) {
+                return account;
               }
-              refreshed.push(account);
-            }
-          }
-          currentAccounts = refreshed;
+              try {
+                return await registerOrUpdateDriveAccount({
+                  email: account.email,
+                  accessToken: cachedToken,
+                  existingAccounts: currentAccounts,
+                  forcePriority: account.priority,
+                  isPrimary: account.isPrimary,
+                });
+              } catch (accErr) {
+                if (accErr instanceof DriveApiError && accErr.status === 401) {
+                  clearDriveTokenSession(account.email);
+                  setSessionTokensVersion((v) => v + 1);
+                }
+                return account;
+              }
+            })
+          );
         }
 
-        currentAccounts.sort((a, b) => a.priority - b.priority);
-        setDriveAccounts(currentAccounts);
-      } catch (error) {
-        setStatus(toFriendlyErrorStatus(error));
+        updateDriveAccountsState(currentAccounts);
+        void reconcilePendingQueue(user, currentAccounts);
+      } catch {
+        // Preserve local/Drive cache seamlessly if Firestore is temporarily unreachable.
       }
     },
-    [registerOrUpdateDriveAccount]
+    [
+      mergeAndCacheNotices,
+      reconcilePendingQueue,
+      registerOrUpdateDriveAccount,
+      updateDriveAccountsState,
+    ]
   );
 
   useEffect(() => {
@@ -297,9 +811,21 @@ export function useCloudStorageSync() {
           });
         }
         setAdminUser(null);
-        setDriveAccounts([]);
-        setDriveFolder(null);
-        setCloudNotices([]);
+
+        const hasCachedDrive =
+          listActiveDriveSessionEntries().length > 0 ||
+          loadCachedDriveAccounts().length > 0;
+        if (hasCachedDrive) {
+          updateDriveAccountsState(loadCachedDriveAccounts());
+          const cached = loadCachedCloudNotices();
+          if (cached.length > 0) {
+            setCloudNotices(cached);
+          }
+        } else {
+          updateDriveAccountsState([]);
+          setDriveFolder(null);
+          setCloudNotices([]);
+        }
         setIsAuthReady(true);
         return;
       }
@@ -310,7 +836,7 @@ export function useCloudStorageSync() {
     });
 
     return () => unsubscribe();
-  }, [refreshCloudState]);
+  }, [refreshCloudState, updateDriveAccountsState]);
 
   const connectGoogleDrive = useCallback(async () => {
     setStatus({
@@ -326,7 +852,7 @@ export function useCloudStorageSync() {
         fetchDriveAccountsFromFirestore(),
         fetchNoticesFromFirestore(25),
       ]);
-      setCloudNotices(notices);
+      mergeAndCacheNotices(notices);
 
       const primaryEntry = await registerOrUpdateDriveAccount({
         email: user.email ?? AUTHORIZED_ADMIN_EMAIL,
@@ -340,7 +866,8 @@ export function useCloudStorageSync() {
         primaryEntry,
         ...existingAccounts.filter((item) => item.id !== primaryEntry.id),
       ].sort((a, b) => a.priority - b.priority);
-      setDriveAccounts(merged);
+      updateDriveAccountsState(merged);
+      void reconcilePendingQueue(user, merged);
 
       setStatus({
         phase: "success",
@@ -357,12 +884,17 @@ export function useCloudStorageSync() {
         error.reason === "accessNotConfigured"
       ) {
         const notices = await fetchNoticesFromFirestore(25).catch(() => []);
-        setCloudNotices(notices);
+        mergeAndCacheNotices(notices);
       }
       setStatus(toFriendlyErrorStatus(error));
       return null;
     }
-  }, [registerOrUpdateDriveAccount]);
+  }, [
+    mergeAndCacheNotices,
+    reconcilePendingQueue,
+    registerOrUpdateDriveAccount,
+    updateDriveAccountsState,
+  ]);
 
   const addBackupDriveAccount = useCallback(
     async (emailHint?: string) => {
@@ -392,7 +924,8 @@ export function useCloudStorageSync() {
           savedEntry,
           ...existingAccounts.filter((item) => item.id !== savedEntry.id),
         ].sort((a, b) => a.priority - b.priority);
-        setDriveAccounts(merged);
+        updateDriveAccountsState(merged);
+        void reconcilePendingQueue(adminUser, merged);
 
         setStatus({
           phase:
@@ -409,7 +942,13 @@ export function useCloudStorageSync() {
         return null;
       }
     },
-    [adminUser, connectGoogleDrive, registerOrUpdateDriveAccount]
+    [
+      adminUser,
+      connectGoogleDrive,
+      reconcilePendingQueue,
+      registerOrUpdateDriveAccount,
+      updateDriveAccountsState,
+    ]
   );
 
   const refreshAccountQuota = useCallback(
@@ -434,10 +973,8 @@ export function useCloudStorageSync() {
           isPrimary: account.isPrimary,
         });
 
-        setDriveAccounts((prev) =>
-          prev
-            .map((item) => (item.id === updated.id ? updated : item))
-            .sort((a, b) => a.priority - b.priority)
+        updateDriveAccountsState((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item))
         );
 
         setStatus({
@@ -457,7 +994,12 @@ export function useCloudStorageSync() {
         setStatus(toFriendlyErrorStatus(error));
       }
     },
-    [addBackupDriveAccount, driveAccounts, registerOrUpdateDriveAccount]
+    [
+      addBackupDriveAccount,
+      driveAccounts,
+      registerOrUpdateDriveAccount,
+      updateDriveAccountsState,
+    ]
   );
 
   const makeAccountPriorityFirst = useCallback(
@@ -480,7 +1022,7 @@ export function useCloudStorageSync() {
           });
           savedList.push(saved);
         }
-        setDriveAccounts(savedList);
+        updateDriveAccountsState(savedList);
         const top = savedList[0];
         if (top && top.folderId) {
           const topFolder: DriveFolderConfig = {
@@ -503,7 +1045,7 @@ export function useCloudStorageSync() {
         setStatus(toFriendlyErrorStatus(error));
       }
     },
-    [driveAccounts]
+    [driveAccounts, updateDriveAccountsState]
   );
 
   const removeBackupDriveAccount = useCallback(
@@ -512,7 +1054,7 @@ export function useCloudStorageSync() {
         await deleteDriveAccountFromFirestore(account.id);
         clearDriveTokenSession(account.email);
         setSessionTokensVersion((v) => v + 1);
-        setDriveAccounts((prev) =>
+        updateDriveAccountsState((prev) =>
           prev.filter((item) => item.id !== account.id)
         );
         setStatus({
@@ -523,12 +1065,14 @@ export function useCloudStorageSync() {
         setStatus(toFriendlyErrorStatus(error));
       }
     },
-    []
+    [updateDriveAccountsState]
   );
 
   const disconnectAdmin = useCallback(async () => {
-    await signOutAdmin();
+    await signOutAdmin().catch(() => undefined);
+    clearAllCloudCaches();
     setAdminUser(null);
+    driveAccountsRef.current = [];
     setDriveAccounts([]);
     setDriveFolder(null);
     setCloudNotices([]);
@@ -547,12 +1091,13 @@ export function useCloudStorageSync() {
       existingTarget?: NoticeEditTarget | null;
       requireInteractiveAuth?: boolean;
     }): Promise<SyncedNoticeRecord | null> => {
-      let currentUser = adminUser;
-      let candidateAccounts = [...driveAccounts].sort(
-        (a, b) => a.priority - b.priority
+      let currentUser = adminUser ?? getFirebaseAuth().currentUser;
+      let candidateAccounts = buildCandidateDriveAccounts(
+        driveAccountsRef.current
       );
+      const hasAnyDriveToken = listActiveDriveSessionEntries().length > 0;
 
-      if (!currentUser) {
+      if (!currentUser && !hasAnyDriveToken) {
         if (!params.requireInteractiveAuth) {
           return null;
         }
@@ -561,207 +1106,243 @@ export function useCloudStorageSync() {
           return null;
         }
         currentUser = connected.user;
-        candidateAccounts = await fetchDriveAccountsFromFirestore();
-      }
-
-      if (candidateAccounts.length === 0 && params.requireInteractiveAuth) {
+        candidateAccounts = buildCandidateDriveAccounts(
+          await fetchDriveAccountsFromFirestore().catch(() => [])
+        );
+      } else if (
+        currentUser &&
+        candidateAccounts.length === 0 &&
+        params.requireInteractiveAuth
+      ) {
         const connected = await connectGoogleDrive();
         if (connected) {
-          candidateAccounts = await fetchDriveAccountsFromFirestore();
+          candidateAccounts = buildCandidateDriveAccounts(
+            await fetchDriveAccountsFromFirestore().catch(() => [])
+          );
         }
       }
 
       setStatus({
         phase: "syncing",
-        message: "جاري فحص السعة والحفظ في Google Drive و Firebase...",
+        message: "جاري الحفظ المتوازي في Google Drive و Firebase...",
       });
 
-      try {
-        const permitNumber = params.formData.permitNumber.trim() || "permit";
-        const matchedByToken = cloudNotices.find(
-          (item) =>
-            item.token === params.token ||
-            (params.existingTarget?.originalToken &&
-              item.token === params.existingTarget.originalToken)
-        );
-        const noticeId =
-          params.existingTarget?.cloudNoticeId ||
-          matchedByToken?.id ||
-          buildFirestoreNoticeId(params.token, permitNumber);
-        const existingRecord =
-          cloudNotices.find((item) => item.id === noticeId) ?? matchedByToken;
-        const estimatedBytes = estimatePayloadBytes(
-          params.formData,
-          params.token
-        );
+      const permitNumber = params.formData.permitNumber.trim() || "permit";
+      const currentList =
+        cloudNotices.length > 0 ? cloudNotices : loadCachedCloudNotices();
+      const matchedByToken = currentList.find(
+        (item) =>
+          item.token === params.token ||
+          (params.existingTarget?.originalToken &&
+            item.token === params.existingTarget.originalToken)
+      );
+      const noticeId =
+        params.existingTarget?.cloudNoticeId ||
+        matchedByToken?.id ||
+        buildFirestoreNoticeId(params.token, permitNumber);
+      const existingRecord =
+        currentList.find((item) => item.id === noticeId) ?? matchedByToken;
 
-        const failoverFromEmails: string[] = [];
-        const skippedReauthEmails: string[] = [];
-        let driveUpload: {
-          fileId: string;
-          fileName: string;
-          fileUrl: string;
-          folderId: string;
-          syncedAt: string;
-        } | null = null;
-        let uploadedAccountEmail = "";
-        let lastDriveError: unknown = null;
+      const preferredAccountEmail = (
+        params.existingTarget?.driveAccountEmail ||
+        existingRecord?.driveAccountEmail ||
+        ""
+      ).toLowerCase();
 
-        const preferredAccountEmail = (
-          params.existingTarget?.driveAccountEmail ||
-          existingRecord?.driveAccountEmail ||
-          ""
-        ).toLowerCase();
-
-        const eligibleAccounts = candidateAccounts
-          .filter((acc) => acc.status !== "disabled" && acc.status !== "full")
-          .sort((a, b) => {
-            if (preferredAccountEmail) {
-              if (a.email.toLowerCase() === preferredAccountEmail) return -1;
-              if (b.email.toLowerCase() === preferredAccountEmail) return 1;
-            }
-            return a.priority - b.priority;
-          });
-
-        const updatedAccountsMap = new Map<string, DriveAccountEntry>(
-          candidateAccounts.map((acc) => [acc.id, acc])
-        );
-
-        for (const candidate of eligibleAccounts) {
-          const accToken = loadDriveTokenSession(candidate.email);
-          if (!accToken) {
-            skippedReauthEmails.push(candidate.email);
-            continue;
-          }
-
-          try {
-            const quota = await fetchDriveStorageQuota(accToken);
-            if (isDriveQuotaExhausted(quota, estimatedBytes)) {
-              const markedFull = await saveDriveAccountToFirestore({
-                ...candidate,
-                storageLimitBytes: quota.limitBytes,
-                storageUsageBytes: quota.usageBytes,
-                status: "full",
-              });
-              updatedAccountsMap.set(markedFull.id, markedFull);
-              failoverFromEmails.push(candidate.email);
-              continue;
-            }
-
-            const folder = await ensureDriveProjectFolder(
-              accToken,
-              candidate.folderId,
-              candidate.email
-            );
-
-            const targetDriveFileId =
-              params.existingTarget?.driveFileId || existingRecord?.driveFileId;
-            const targetDriveAccount =
-              params.existingTarget?.driveAccountEmail ||
-              existingRecord?.driveAccountEmail;
-
-            const canReuseFileId =
-              targetDriveFileId &&
-              (!targetDriveAccount ||
-                targetDriveAccount.toLowerCase() ===
-                  candidate.email.toLowerCase())
-                ? targetDriveFileId
-                : undefined;
-
-            const result = await upsertNoticeInGoogleDrive({
-              accessToken: accToken,
-              folderId: folder.folderId,
-              accountEmail: candidate.email,
-              formData: params.formData,
-              token: params.token,
-              shareUrl: params.shareUrl,
-              existingFileId: canReuseFileId,
-            });
-
-            const refreshedAccount = await saveDriveAccountToFirestore({
-              ...candidate,
-              folderId: folder.folderId,
-              folderName: folder.folderName || GOOGLE_DRIVE_FOLDER_NAME,
-              folderUrl: folder.folderUrl,
-              storageLimitBytes: quota.limitBytes,
-              storageUsageBytes: quota.usageBytes + estimatedBytes,
-              status: "active",
-            });
-            updatedAccountsMap.set(refreshedAccount.id, refreshedAccount);
-
-            const activeFolder: DriveFolderConfig = {
-              folderId: folder.folderId,
-              folderName: folder.folderName,
-              folderUrl: folder.folderUrl,
-              ownerEmail: AUTHORIZED_ADMIN_EMAIL,
-              updatedAt: new Date().toISOString(),
-            };
-            setDriveFolder(activeFolder);
-            await saveDriveFolderSettings(activeFolder);
-
-            driveUpload = result;
-            uploadedAccountEmail = candidate.email;
-            break;
-          } catch (accErr) {
-            lastDriveError = accErr;
-
-            if (accErr instanceof DriveApiError) {
-              if (accErr.reason === "storageQuotaExceeded") {
-                const markedFull = await saveDriveAccountToFirestore({
-                  ...candidate,
-                  status: "full",
-                });
-                updatedAccountsMap.set(markedFull.id, markedFull);
-                failoverFromEmails.push(candidate.email);
-                continue;
-              }
-              if (accErr.status === 401) {
-                clearDriveTokenSession(candidate.email);
-                setSessionTokensVersion((v) => v + 1);
-                skippedReauthEmails.push(candidate.email);
-                continue;
-              }
-            }
-            break;
-          }
+      const firestoreTask = (async (): Promise<SyncedNoticeRecord | null> => {
+        if (!currentUser) {
+          return null;
         }
-
-        const nextAccountsList = Array.from(updatedAccountsMap.values()).sort(
-          (a, b) => a.priority - b.priority
-        );
-        setDriveAccounts(nextAccountsList);
-
-        const savedRecord = await saveNoticeToFirestore({
+        const saved = await saveNoticeToFirestore({
           existingNoticeId: noticeId,
           formData: params.formData,
           token: params.token,
           shareUrl: params.shareUrl,
-          driveFileId: driveUpload?.fileId,
-          driveFolderId: driveUpload?.folderId,
-          driveFileUrl: driveUpload?.fileUrl,
-          driveFileName: driveUpload?.fileName,
-          driveAccountEmail: uploadedAccountEmail || undefined,
-          syncedAt: driveUpload?.syncedAt,
+          driveFileId:
+            params.existingTarget?.driveFileId || existingRecord?.driveFileId,
+          driveFolderId:
+            params.existingTarget?.driveFolderId ||
+            existingRecord?.driveFolderId,
+          driveFileUrl: existingRecord?.driveFileUrl,
+          driveFileName: existingRecord?.driveFileName,
+          driveAccountEmail:
+            params.existingTarget?.driveAccountEmail ||
+            existingRecord?.driveAccountEmail,
+          syncedAt: existingRecord?.syncedAt,
+        });
+        const enriched: SyncedNoticeRecord = {
+          ...saved,
+          storageSource: saved.driveFileId ? "both" : "firebase",
+        };
+        mergeAndCacheNotices([enriched]);
+        return enriched;
+      })();
+
+      const driveTask = (async (): Promise<DriveFailoverResult> => {
+        const outcome = await uploadNoticeWithDriveFailover({
+          accounts: candidateAccounts,
+          noticeId,
+          formData: params.formData,
+          token: params.token,
+          shareUrl: params.shareUrl,
+          preferredAccountEmail,
+          targetDriveFileId:
+            params.existingTarget?.driveFileId || existingRecord?.driveFileId,
+          targetDriveAccount:
+            params.existingTarget?.driveAccountEmail ||
+            existingRecord?.driveAccountEmail,
+          canWriteFirestore: Boolean(currentUser),
+          onTokenInvalidated: () => setSessionTokensVersion((v) => v + 1),
         });
 
-        setCloudNotices((prev) => {
-          const filtered = prev.filter((item) => item.id !== savedRecord.id);
-          return [savedRecord, ...filtered].slice(0, 50);
+        updateDriveAccountsState(outcome.updatedAccounts);
+        if (outcome.activeFolder) {
+          setDriveFolder(outcome.activeFolder);
+        }
+
+        if (outcome.driveUpload) {
+          const driveRecord: SyncedNoticeRecord = {
+            id: noticeId,
+            status: params.formData.state,
+            permitNumber,
+            token: params.token,
+            shareUrl: params.shareUrl,
+            ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+            form: { ...params.formData },
+            driveFileId: outcome.driveUpload.fileId,
+            driveFolderId: outcome.driveUpload.folderId,
+            driveFileUrl: outcome.driveUpload.fileUrl,
+            driveFileName: outcome.driveUpload.fileName,
+            driveAccountEmail: outcome.uploadedAccountEmail,
+            syncedAt: outcome.driveUpload.syncedAt,
+            storageSource: currentUser ? "both" : "drive",
+            createdAt: existingRecord?.createdAt || outcome.driveUpload.syncedAt,
+            updatedAt: outcome.driveUpload.syncedAt,
+          };
+          mergeAndCacheNotices([driveRecord]);
+        }
+
+        return outcome;
+      })();
+
+      const [firestoreSettled, driveSettled] = await Promise.allSettled([
+        firestoreTask,
+        driveTask,
+      ]);
+
+      const firestoreRecord =
+        firestoreSettled.status === "fulfilled"
+          ? firestoreSettled.value
+          : null;
+      const driveOutcome =
+        driveSettled.status === "fulfilled" ? driveSettled.value : null;
+      const driveUpload = driveOutcome?.driveUpload ?? null;
+
+      if (firestoreRecord && driveUpload) {
+        const patchedRecord = await saveNoticeToFirestore({
+          existingNoticeId: noticeId,
+          formData: params.formData,
+          token: params.token,
+          shareUrl: params.shareUrl,
+          driveFileId: driveUpload.fileId,
+          driveFolderId: driveUpload.folderId,
+          driveFileUrl: driveUpload.fileUrl,
+          driveFileName: driveUpload.fileName,
+          driveAccountEmail: driveOutcome?.uploadedAccountEmail || undefined,
+          syncedAt: driveUpload.syncedAt,
+        })
+          .then(
+            (saved): SyncedNoticeRecord => ({
+              ...saved,
+              storageSource: "both",
+            })
+          )
+          .catch(() => ({
+            ...firestoreRecord,
+            driveFileId: driveUpload.fileId,
+            driveFolderId: driveUpload.folderId,
+            driveFileUrl: driveUpload.fileUrl,
+            driveFileName: driveUpload.fileName,
+            driveAccountEmail:
+              driveOutcome?.uploadedAccountEmail ||
+              firestoreRecord.driveAccountEmail,
+            syncedAt: driveUpload.syncedAt,
+            storageSource: "both" as const,
+          }));
+
+        mergeAndCacheNotices([patchedRecord]);
+        removePendingSyncRecord(noticeId);
+
+        const baseSuccess =
+          driveOutcome && driveOutcome.failoverFromEmails.length > 0
+            ? `امتلأت سعة (${driveOutcome.failoverFromEmails.join("، ")}) — تم التحويل تلقائياً وحفظ التصريح (${patchedRecord.permitNumber}) في Google Drive (${driveOutcome.uploadedAccountEmail}) و Firebase!`
+            : `تم حفظ التصريح (${patchedRecord.permitNumber}) في Google Drive (${driveOutcome?.uploadedAccountEmail || ""}) و Firebase بنجاح.`;
+
+        setStatus({
+          phase: "success",
+          message: baseSuccess,
+          actionUrl: driveUpload.fileUrl,
+          actionLabel: "فتح الملف في Drive",
         });
 
-        if (driveUpload) {
-          const baseSuccess =
-            failoverFromEmails.length > 0
-              ? `امتلأت سعة (${failoverFromEmails.join("، ")}) — تم التحويل تلقائياً وحفظ التصريح (${savedRecord.permitNumber}) في Google Drive (${uploadedAccountEmail}) و Firebase!`
-              : `تم حفظ التصريح (${savedRecord.permitNumber}) في Google Drive (${uploadedAccountEmail}) و Firebase بنجاح.`;
+        return patchedRecord;
+      }
 
-          setStatus({
-            phase: "success",
-            message: baseSuccess,
-            actionUrl: driveUpload.fileUrl,
-            actionLabel: "فتح الملف في Drive",
-          });
-        } else if (
+      if (driveUpload) {
+        const driveOnlyRecord: SyncedNoticeRecord = {
+          id: noticeId,
+          status: params.formData.state,
+          permitNumber,
+          token: params.token,
+          shareUrl: params.shareUrl,
+          ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+          form: { ...params.formData },
+          driveFileId: driveUpload.fileId,
+          driveFolderId: driveUpload.folderId,
+          driveFileUrl: driveUpload.fileUrl,
+          driveFileName: driveUpload.fileName,
+          driveAccountEmail: driveOutcome?.uploadedAccountEmail || undefined,
+          syncedAt: driveUpload.syncedAt,
+          storageSource: "drive",
+          createdAt: existingRecord?.createdAt || driveUpload.syncedAt,
+          updatedAt: driveUpload.syncedAt,
+        };
+        mergeAndCacheNotices([driveOnlyRecord]);
+        upsertPendingSyncRecord({
+          id: noticeId,
+          formData: params.formData,
+          token: params.token,
+          shareUrl: params.shareUrl,
+          needsFirestore: true,
+          needsDrive: false,
+          updatedAt: driveUpload.syncedAt,
+        });
+
+        setStatus({
+          phase: "success",
+          message: `تم حفظ التصريح (${driveOnlyRecord.permitNumber}) في Google Drive (${driveOutcome?.uploadedAccountEmail || ""}) بنجاح.`,
+          actionUrl: driveUpload.fileUrl,
+          actionLabel: "فتح الملف في Drive",
+        });
+        return driveOnlyRecord;
+      }
+
+      if (firestoreRecord) {
+        upsertPendingSyncRecord({
+          id: noticeId,
+          formData: params.formData,
+          token: params.token,
+          shareUrl: params.shareUrl,
+          needsFirestore: false,
+          needsDrive: true,
+          updatedAt: new Date().toISOString(),
+        });
+
+        const lastDriveError = driveOutcome?.lastDriveError;
+        const skippedReauth = driveOutcome?.skippedReauthEmails ?? [];
+        const failedEmails = driveOutcome?.failoverFromEmails ?? [];
+
+        if (
           lastDriveError instanceof DriveApiError &&
           lastDriveError.reason === "accessNotConfigured"
         ) {
@@ -772,41 +1353,49 @@ export function useCloudStorageSync() {
             actionUrl: GOOGLE_DRIVE_API_ENABLE_URL,
             actionLabel: "تفعيل Google Drive API",
           });
-        } else if (failoverFromEmails.length > 0 && skippedReauthEmails.length === 0) {
+        } else if (failedEmails.length > 0 && skippedReauth.length === 0) {
           setStatus({
             phase: "warning",
             message:
               "تم الحفظ في Firebase، ولكن جميع حسابات Google Drive المضافة ممتلئة السعة. أضف حساب Gmail جديداً ليتم التحويل إليه تلقائياً.",
           });
-        } else if (skippedReauthEmails.length > 0) {
+        } else if (skippedReauth.length > 0) {
           setStatus({
-            phase: "warning",
-            message: `تم الحفظ في Firebase. يرجى تجديد اتصال Drive للحساب (${skippedReauthEmails[0]}) أو إضافة بريد نشط.`,
-          });
-        } else if (lastDriveError) {
-          setStatus({
-            phase: "warning",
-            message: `تم الحفظ في Firebase، ولكن تعذر الحفظ في Google Drive: ${
-              lastDriveError instanceof Error
-                ? lastDriveError.message
-                : "خطأ غير معروف"
-            }`,
+            phase: "success",
+            message: `تم حفظ التصريح (${firestoreRecord.permitNumber}) في Firebase بنجاح.`,
           });
         } else {
           setStatus({
-            phase: "warning",
-            message:
-              "تم الحفظ في Firebase. أضف حساب Google Drive نشطاً بمساحة متاحة للمزامنة مع Drive.",
+            phase: "success",
+            message: `تم حفظ التصريح (${firestoreRecord.permitNumber}) في Firebase بنجاح.`,
           });
         }
 
-        return savedRecord;
-      } catch (error) {
-        setStatus(toFriendlyErrorStatus(error));
-        return null;
+        return firestoreRecord;
       }
+
+      upsertPendingSyncRecord({
+        id: noticeId,
+        formData: params.formData,
+        token: params.token,
+        shareUrl: params.shareUrl,
+        needsFirestore: true,
+        needsDrive: true,
+        updatedAt: new Date().toISOString(),
+      });
+      setStatus({
+        phase: "idle",
+        message: "",
+      });
+      return null;
     },
-    [adminUser, cloudNotices, connectGoogleDrive, driveAccounts]
+    [
+      adminUser,
+      cloudNotices,
+      connectGoogleDrive,
+      mergeAndCacheNotices,
+      updateDriveAccountsState,
+    ]
   );
 
   const deleteCloudNotice = useCallback(
@@ -816,115 +1405,233 @@ export function useCloudStorageSync() {
         typeof target === "string"
           ? cloudNotices.find((item) => item.id === target)
           : target;
+      const currentUser = adminUser ?? getFirebaseAuth().currentUser;
 
-      try {
-        if (record?.driveFileId) {
-          const driveEmail = record.driveAccountEmail || AUTHORIZED_ADMIN_EMAIL;
-          let accToken = loadDriveTokenSession(driveEmail);
-          if (!accToken) {
-            const refreshed = await connectBackupDriveAccountPopup(driveEmail);
-            accToken = refreshed.accessToken;
-            setSessionTokensVersion((v) => v + 1);
-          }
-          await deleteNoticeInGoogleDrive(accToken, record.driveFileId);
-        }
+      const tasks: Promise<void>[] = [];
 
-        await deleteNoticeFromFirestore(noticeId);
-        setCloudNotices((prev) => prev.filter((item) => item.id !== noticeId));
+      if (record?.driveFileId) {
+        const driveEmail = record.driveAccountEmail || AUTHORIZED_ADMIN_EMAIL;
+        tasks.push(
+          (async () => {
+            let accToken = loadDriveTokenSession(driveEmail);
+            if (!accToken && currentUser) {
+              try {
+                const refreshed =
+                  await connectBackupDriveAccountPopup(driveEmail);
+                accToken = refreshed.accessToken;
+                setSessionTokensVersion((v) => v + 1);
+              } catch {
+                accToken = null;
+              }
+            }
+            if (accToken) {
+              await deleteNoticeInGoogleDrive(accToken, record.driveFileId!);
+            }
+          })()
+        );
+      }
+
+      if (currentUser) {
+        tasks.push(deleteNoticeFromFirestore(noticeId));
+      }
+
+      const results = await Promise.allSettled(tasks);
+      const anySucceeded =
+        tasks.length === 0 || results.some((res) => res.status === "fulfilled");
+
+      if (anySucceeded) {
+        setCloudNotices((prev) => {
+          const next = prev.filter((item) => item.id !== noticeId);
+          saveCachedCloudNotices(next);
+          return next;
+        });
+        removeCachedCloudNotice(noticeId, record?.token);
+        removePendingSyncRecord(noticeId);
         setStatus({
           phase: "success",
           message: record?.driveFileId
             ? "تم حذف الملف من Google Drive و Firebase بنجاح."
-            : "تم حذف السجل من Cloud Firestore بنجاح.",
+            : "تم حذف السجل بنجاح.",
         });
         return true;
-      } catch (error) {
-        setStatus(toFriendlyErrorStatus(error));
-        return false;
       }
+
+      setStatus({
+        phase: "warning",
+        message: "تعذر إكمال الحذف عن بُعد؛ يرجى المحاولة مرة أخرى.",
+      });
+      return false;
     },
-    [cloudNotices]
+    [adminUser, cloudNotices]
   );
 
   const quickLoadCloudLinks = useCallback(async (): Promise<
     SyncedNoticeRecord[]
   > => {
-    if (!adminUser) {
-      return [];
+    const currentUser = adminUser ?? getFirebaseAuth().currentUser;
+    const initialCached = loadCachedCloudNotices();
+    if (initialCached.length > 0) {
+      mergeAndCacheNotices(initialCached);
     }
 
     setIsLoadingNotices(true);
     try {
-      const [firestoreNotices, accounts] = await Promise.all([
-        fetchNoticesFromFirestore(50),
-        fetchDriveAccountsFromFirestore(),
-      ]);
-
-      const merged = [...firestoreNotices];
-      const knownDriveIds = new Set(
-        merged.map((n) => n.driveFileId).filter(Boolean)
-      );
-      const knownTokens = new Set(merged.map((n) => n.token));
-
-      for (const account of accounts) {
-        if (!account.folderId) {
-          continue;
-        }
-        const accToken = loadDriveTokenSession(account.email);
-        if (!accToken) {
-          continue;
+      const firestoreStream = (async (): Promise<SyncedNoticeRecord[]> => {
+        if (!currentUser) {
+          return [];
         }
         try {
-          const driveFiles = await listDriveNoticeBackups(
-            accToken,
-            account.folderId
-          );
-          for (const file of driveFiles) {
-            if (knownDriveIds.has(file.fileId)) {
-              continue;
-            }
-            const parsed = await downloadDriveNoticeBackup(
-              accToken,
-              file.fileId
-            );
-            if (!parsed?.token || !parsed.noticeData) {
-              continue;
-            }
-            if (knownTokens.has(parsed.token)) {
-              continue;
-            }
-            const restored = await saveNoticeToFirestore({
-              existingNoticeId: parsed.id,
-              formData: parsed.noticeData,
-              token: parsed.token,
-              shareUrl:
-                parsed.shareUrl || `/notice-verification/${parsed.token}`,
-              driveFileId: file.fileId,
-              driveFolderId: parsed.driveFolderId || account.folderId,
-              driveFileUrl: file.fileUrl,
-              driveFileName: file.fileName,
-              driveAccountEmail: parsed.driveAccountEmail || account.email,
-              syncedAt: parsed.syncedAt || new Date().toISOString(),
-            });
-            merged.push(restored);
-            knownDriveIds.add(file.fileId);
-            knownTokens.add(parsed.token);
+          const [notices, accounts] = await Promise.all([
+            fetchNoticesFromFirestore(50),
+            fetchDriveAccountsFromFirestore(),
+          ]);
+          const enriched = notices.map((n) => ({
+            ...n,
+            storageSource: n.driveFileId
+              ? ("both" as const)
+              : ("firebase" as const),
+          }));
+          if (accounts.length > 0) {
+            updateDriveAccountsState(accounts);
           }
+          mergeAndCacheNotices(enriched);
+          return enriched;
         } catch {
-          // Skip Drive folder backfill errors cleanly when a single token expired.
+          return [];
+        }
+      })();
+
+      const driveStream = (async (): Promise<SyncedNoticeRecord[]> => {
+        const candidates = buildCandidateDriveAccounts(
+          driveAccountsRef.current
+        );
+        const activeCandidates = candidates.filter((acc) =>
+          Boolean(loadDriveTokenSession(acc.email))
+        );
+        if (activeCandidates.length === 0) {
+          return [];
+        }
+
+        const perAccountResults = await Promise.allSettled(
+          activeCandidates.map(async (account) => {
+            const accToken = loadDriveTokenSession(account.email);
+            if (!accToken) {
+              return [];
+            }
+
+            const folderId = account.folderId
+              ? account.folderId
+              : (
+                  await ensureDriveProjectFolder(
+                    accToken,
+                    undefined,
+                    account.email
+                  )
+                ).folderId;
+
+            const files = await listDriveNoticeBackups(accToken, folderId);
+            const parsedFiles = await Promise.allSettled(
+              files.map(async (file) => {
+                const cachedBackup = getCachedDriveBackup(
+                  file.fileId,
+                  file.modifiedTime
+                );
+                const backup =
+                  cachedBackup ??
+                  (await downloadDriveNoticeBackup(accToken, file.fileId));
+                if (backup && !cachedBackup && file.modifiedTime) {
+                  setCachedDriveBackup(file.fileId, file.modifiedTime, backup);
+                }
+                return mapDriveBackupToNoticeRecord({
+                  backup,
+                  fileId: file.fileId,
+                  fileName: file.fileName,
+                  fileUrl: file.fileUrl,
+                  folderId,
+                  fallbackEmail: account.email,
+                  storageSource: currentUser ? "both" : "drive",
+                });
+              })
+            );
+
+            return parsedFiles
+              .filter(
+                (
+                  res
+                ): res is PromiseFulfilledResult<SyncedNoticeRecord | null> =>
+                  res.status === "fulfilled"
+              )
+              .map((res) => res.value)
+              .filter((rec): rec is SyncedNoticeRecord => Boolean(rec));
+          })
+        );
+
+        const driveRecords = perAccountResults
+          .filter(
+            (res): res is PromiseFulfilledResult<SyncedNoticeRecord[]> =>
+              res.status === "fulfilled"
+          )
+          .flatMap((res) => res.value);
+
+        if (driveRecords.length > 0) {
+          mergeAndCacheNotices(driveRecords);
+        }
+        return driveRecords;
+      })();
+
+      const [firestoreSettled, driveSettled] = await Promise.allSettled([
+        firestoreStream,
+        driveStream,
+      ]);
+
+      const firestoreRecords =
+        firestoreSettled.status === "fulfilled" ? firestoreSettled.value : [];
+      const driveRecords =
+        driveSettled.status === "fulfilled" ? driveSettled.value : [];
+
+      if (currentUser && driveRecords.length > 0) {
+        const knownTokens = new Set(firestoreRecords.map((item) => item.token));
+        const knownIds = new Set(firestoreRecords.map((item) => item.id));
+        const missingInFirestore = driveRecords.filter(
+          (rec) => !knownIds.has(rec.id) && !knownTokens.has(rec.token)
+        );
+        if (missingInFirestore.length > 0) {
+          void Promise.allSettled(
+            missingInFirestore.map((rec) =>
+              saveNoticeToFirestore({
+                existingNoticeId: rec.id,
+                formData: rec.form,
+                token: rec.token,
+                shareUrl: rec.shareUrl,
+                driveFileId: rec.driveFileId,
+                driveFolderId: rec.driveFolderId,
+                driveFileUrl: rec.driveFileUrl,
+                driveFileName: rec.driveFileName,
+                driveAccountEmail: rec.driveAccountEmail,
+                syncedAt: rec.syncedAt,
+              })
+            )
+          );
         }
       }
 
-      merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      setCloudNotices(merged);
-      return merged;
-    } catch (error) {
-      setStatus(toFriendlyErrorStatus(error));
-      return [];
+      if (currentUser) {
+        void reconcilePendingQueue(currentUser, driveAccountsRef.current);
+      }
+
+      return mergeNoticeLists(
+        mergeNoticeLists(initialCached, firestoreRecords),
+        driveRecords
+      );
     } finally {
       setIsLoadingNotices(false);
     }
-  }, [adminUser]);
+  }, [
+    adminUser,
+    mergeAndCacheNotices,
+    reconcilePendingQueue,
+    updateDriveAccountsState,
+  ]);
 
   const activeAccount =
     driveAccounts.find(

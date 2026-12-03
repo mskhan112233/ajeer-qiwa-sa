@@ -76,18 +76,22 @@ function clampString(value: unknown, maxLen: number): string {
 }
 
 /**
- * Generates a deterministic Firestore-safe document ID (1..64 chars) from permit number and token.
+ * Generates a deterministic Firestore-safe document ID (>= 18 chars) from permit number and token.
  */
 export function buildFirestoreNoticeId(
   token: string,
   permitNumber: string
 ): string {
-  let hash = 2166136261;
+  let h1 = 2166136261;
+  let h2 = 0x9e3779b9;
   for (let i = 0; i < token.length; i += 1) {
-    hash ^= token.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+    const ch = token.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch + ((i * 31) & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
   }
-  const hexHash = (hash >>> 0).toString(16).padStart(8, "0");
+  const hexHash = `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
   const slug = permitNumber
     .replace(/[^a-zA-Z0-9_-]/g, "")
     .slice(0, 32);
@@ -457,11 +461,50 @@ export async function saveNoticeToFirestore(
   };
 }
 
+function mapFirestoreDocToSyncedNotice(
+  docId: string,
+  data: Record<string, unknown>
+): SyncedNoticeRecord {
+  const status: VerificationResultState =
+    data.status === "invalid" ? "invalid" : "valid";
+  return {
+    id: typeof data.id === "string" ? data.id : docId,
+    status,
+    permitNumber:
+      typeof data.permitNumber === "string" ? data.permitNumber : "-",
+    token: typeof data.token === "string" ? data.token : "",
+    shareUrl: typeof data.shareUrl === "string" ? data.shareUrl : "",
+    ownerEmail:
+      typeof data.ownerEmail === "string"
+        ? data.ownerEmail
+        : AUTHORIZED_ADMIN_EMAIL,
+    form: mapFirestoreToAdminForm(
+      data.form as Partial<FirestoreFormMap> | undefined,
+      status
+    ),
+    driveFileId:
+      typeof data.driveFileId === "string" ? data.driveFileId : undefined,
+    driveFolderId:
+      typeof data.driveFolderId === "string" ? data.driveFolderId : undefined,
+    driveFileUrl:
+      typeof data.driveFileUrl === "string" ? data.driveFileUrl : undefined,
+    driveFileName:
+      typeof data.driveFileName === "string" ? data.driveFileName : undefined,
+    driveAccountEmail:
+      typeof data.driveAccountEmail === "string"
+        ? data.driveAccountEmail
+        : undefined,
+    syncedAt: typeof data.syncedAt === "string" ? data.syncedAt : undefined,
+    createdAt: normalizeTimestampString(data.createdAt),
+    updatedAt: normalizeTimestampString(data.updatedAt),
+  };
+}
+
 /**
  * Fetches recent saved verification notices from Cloud Firestore for the authorized admin.
  */
 export async function fetchNoticesFromFirestore(
-  maxItems = 25
+  maxItems = 50
 ): Promise<SyncedNoticeRecord[]> {
   const db = getFirebaseFirestore();
   const noticesQuery = query(
@@ -471,42 +514,28 @@ export async function fetchNoticesFromFirestore(
   );
   const snapshot = await getDocs(noticesQuery);
 
-  return snapshot.docs.map((docSnap) => {
-    const data = docSnap.data();
-    const status: VerificationResultState =
-      data.status === "invalid" ? "invalid" : "valid";
-    return {
-      id: typeof data.id === "string" ? data.id : docSnap.id,
-      status,
-      permitNumber:
-        typeof data.permitNumber === "string" ? data.permitNumber : "-",
-      token: typeof data.token === "string" ? data.token : "",
-      shareUrl: typeof data.shareUrl === "string" ? data.shareUrl : "",
-      ownerEmail:
-        typeof data.ownerEmail === "string"
-          ? data.ownerEmail
-          : AUTHORIZED_ADMIN_EMAIL,
-      form: mapFirestoreToAdminForm(
-        data.form as Partial<FirestoreFormMap> | undefined,
-        status
-      ),
-      driveFileId:
-        typeof data.driveFileId === "string" ? data.driveFileId : undefined,
-      driveFolderId:
-        typeof data.driveFolderId === "string" ? data.driveFolderId : undefined,
-      driveFileUrl:
-        typeof data.driveFileUrl === "string" ? data.driveFileUrl : undefined,
-      driveFileName:
-        typeof data.driveFileName === "string" ? data.driveFileName : undefined,
-      driveAccountEmail:
-        typeof data.driveAccountEmail === "string"
-          ? data.driveAccountEmail
-          : undefined,
-      syncedAt: typeof data.syncedAt === "string" ? data.syncedAt : undefined,
-      createdAt: normalizeTimestampString(data.createdAt),
-      updatedAt: normalizeTimestampString(data.updatedAt),
-    };
-  });
+  return snapshot.docs.map((docSnap) =>
+    mapFirestoreDocToSyncedNotice(docSnap.id, docSnap.data())
+  );
+}
+
+/**
+ * Fetches a single notice document directly by its document ID for public/visitor verification links.
+ */
+export async function fetchSingleNoticeByIdFromFirestore(
+  noticeId: string
+): Promise<SyncedNoticeRecord | null> {
+  if (!noticeId || noticeId.length < 16) {
+    return null;
+  }
+
+  const db = getFirebaseFirestore();
+  const snap = await getDoc(doc(db, FIRESTORE_COLLECTION_NOTICES, noticeId));
+  if (!snap.exists()) {
+    return null;
+  }
+
+  return mapFirestoreDocToSyncedNotice(snap.id, snap.data());
 }
 
 /**

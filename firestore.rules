@@ -9,9 +9,11 @@ service cloud.firestore {
     //
     // Access Model:
     //   - Single verified admin account: ajeerqiwaksa9102@gmail.com
-    //   - Public /notice-verification/<token> routes decode notice payloads
-    //     directly from the URL token and do NOT query Cloud Firestore.
-    //   - All unauthenticated users and non-admin Google accounts are denied.
+    //   - Public `/notices/{noticeId}` single-document `get` is permitted only
+    //     when the caller knows an exact >= 16-character notice document ID;
+    //     collection queries (`list`) and all writes/deletes are admin-only.
+    //   - All other collections (`settings`, `driveAccounts`) and paths deny
+    //     all unauthenticated users and non-admin Google accounts.
     //
     // Collection: notices
     // Document ID: {noticeId} (string, 1..64 chars, must match `id`)
@@ -327,9 +329,10 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // Admin-only notices registry
+    // Notices registry: single-doc get for admin or >= 16-char ID; list/writes admin-only
     match /notices/{noticeId} {
-      allow read: if isAdmin();
+      allow get: if isAdmin() || noticeId.size() >= 16;
+      allow list: if isAdmin();
       allow create: if isAdmin() && isValidNotice(request.resource.data, noticeId);
       allow update: if isAdmin() &&
                        isValidNotice(request.resource.data, noticeId) &&

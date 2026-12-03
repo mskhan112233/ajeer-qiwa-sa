@@ -61,6 +61,7 @@ export interface DecodedNoticeTokenPreview {
   rawToken: string;
   isJwtFormat: boolean;
   isDefaultToken?: boolean;
+  nid?: string;
   service?: string;
   id?: string;
   status?: string;
@@ -100,6 +101,7 @@ export interface SyncedNoticeRecord {
   driveFileName?: string;
   driveAccountEmail?: string;
   syncedAt?: string;
+  storageSource?: "both" | "firebase" | "drive";
   createdAt: string;
   updatedAt: string;
 }

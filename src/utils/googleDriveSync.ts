@@ -9,6 +9,10 @@ import type {
   DriveFolderConfig,
   DriveStorageQuota,
 } from "@/types/verification";
+import {
+  getCachedDriveBackup,
+  setCachedDriveBackup,
+} from "@/utils/cloudCache";
 import { buildFirestoreNoticeId } from "@/utils/firestoreNotices";
 
 const DRIVE_ABOUT_API_URL = "https://www.googleapis.com/drive/v3/about";
@@ -20,6 +24,7 @@ interface DriveFileApiRecord {
   id: string;
   name: string;
   webViewLink?: string;
+  modifiedTime?: string;
   trashed?: boolean;
 }
 
@@ -337,6 +342,7 @@ export async function upsertNoticeInGoogleDrive(params: {
   token: string;
   shareUrl: string;
   existingFileId?: string;
+  noticeId?: string;
 }): Promise<UploadedDriveNoticeFile> {
   const {
     accessToken,
@@ -348,7 +354,8 @@ export async function upsertNoticeInGoogleDrive(params: {
     existingFileId,
   } = params;
   const permitNumber = formData.permitNumber.trim() || "permit";
-  const noticeId = buildFirestoreNoticeId(token, permitNumber);
+  const noticeId =
+    params.noticeId?.trim() || buildFirestoreNoticeId(token, permitNumber);
   const fileName = `ajeer-${noticeId}.json`;
   const syncedAt = new Date().toISOString();
 
@@ -455,6 +462,7 @@ export interface DriveBackupSummary {
   fileId: string;
   fileName: string;
   fileUrl: string;
+  modifiedTime?: string;
 }
 
 /**
@@ -467,7 +475,7 @@ export async function listDriveNoticeBackups(
   const searchQuery = `'${escapeDriveQueryValue(folderId)}' in parents and mimeType = 'application/json' and trashed = false`;
   const params = new URLSearchParams({
     q: searchQuery,
-    fields: "files(id,name,webViewLink)",
+    fields: "files(id,name,webViewLink,modifiedTime)",
     spaces: "drive",
     orderBy: "modifiedTime desc",
     pageSize: "50",
@@ -490,7 +498,58 @@ export async function listDriveNoticeBackups(
       fileId: file.id,
       fileName: file.name || "notice.json",
       fileUrl: buildFileWebUrl(file.id, file.webViewLink),
+      modifiedTime: file.modifiedTime,
     }));
+}
+
+/**
+ * Looks up a saved notice backup in a Drive folder by its deterministic noticeId suffix and downloads it.
+ */
+export async function findNoticeBackupByNoticeIdInDrive(
+  accessToken: string,
+  folderId: string,
+  noticeId: string
+): Promise<ReturnType<typeof downloadDriveNoticeBackup>> {
+  const searchQuery = `name contains '${escapeDriveQueryValue(noticeId)}' and '${escapeDriveQueryValue(folderId)}' in parents and mimeType = 'application/json' and trashed = false`;
+  const params = new URLSearchParams({
+    q: searchQuery,
+    fields: "files(id,name,modifiedTime)",
+    spaces: "drive",
+    pageSize: "1",
+  });
+
+  const res = await fetch(`${DRIVE_FILES_API_URL}?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (!res.ok) {
+    return null;
+  }
+
+  const json = (await res.json()) as DriveFilesListResponse;
+  const matchedFile = json.files?.[0];
+  if (!matchedFile?.id) {
+    return null;
+  }
+
+  const cached = getCachedDriveBackup(
+    matchedFile.id,
+    matchedFile.modifiedTime
+  );
+  if (cached) {
+    return cached;
+  }
+
+  const downloaded = await downloadDriveNoticeBackup(
+    accessToken,
+    matchedFile.id
+  );
+  if (downloaded && matchedFile.modifiedTime) {
+    setCachedDriveBackup(matchedFile.id, matchedFile.modifiedTime, downloaded);
+  }
+  return downloaded;
 }
 
 /**

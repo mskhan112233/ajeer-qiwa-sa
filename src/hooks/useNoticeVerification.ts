@@ -1,13 +1,44 @@
+"use client";
+
+import { useEffect, useState } from "react";
 import { DEFAULT_VERIFICATION_TOKEN } from "@/data/verificationData";
 import type {
+  AdminNoticeFormData,
   DecodedNoticeTokenPreview,
   VerificationNoticeContent,
 } from "@/types/verification";
+import {
+  loadCachedCloudNotices,
+  loadCachedDriveAccounts,
+} from "@/utils/cloudCache";
+import {
+  getFirebaseAuth,
+  listActiveDriveSessionEntries,
+} from "@/utils/firebase";
+import {
+  buildFirestoreNoticeId,
+  fetchSingleNoticeByIdFromFirestore,
+} from "@/utils/firestoreNotices";
+import {
+  ensureDriveProjectFolder,
+  findNoticeBackupByNoticeIdInDrive,
+} from "@/utils/googleDriveSync";
 import { parseNoticeToken } from "@/utils/noticeToken";
-import { buildVerificationContentFromToken } from "@/utils/verificationBuilder";
+import {
+  buildVerificationContentFromForm,
+  buildVerificationContentFromToken,
+} from "@/utils/verificationBuilder";
+
+interface LiveFormOverride {
+  token: string;
+  form: AdminNoticeFormData;
+}
 
 /**
- * Resolves notice verification presentation data for the given verification token.
+ * Resolves notice verification presentation data for the given token.
+ * Renders synchronously from the URL token on initial paint, then races
+ * Firebase Firestore and authenticated Google Drive fastest-first to apply
+ * any saved edits seamlessly with automatic failover and zero UI errors.
  */
 export function useNoticeVerification(token?: string): {
   content: VerificationNoticeContent;
@@ -15,7 +46,97 @@ export function useNoticeVerification(token?: string): {
 } {
   const effectiveToken = token?.trim() || DEFAULT_VERIFICATION_TOKEN;
   const tokenPreview = parseNoticeToken(effectiveToken);
-  const content = buildVerificationContentFromToken(tokenPreview);
+  const fallbackContent = buildVerificationContentFromToken(tokenPreview);
+  const [liveFormOverride, setLiveFormOverride] =
+    useState<LiveFormOverride | null>(null);
+
+  const shouldRaceCloudProviders =
+    !tokenPreview.isDefaultToken && Boolean(tokenPreview.isJwtFormat);
+  const permitHint =
+    tokenPreview.overrides?.permitNumber?.trim() ||
+    tokenPreview.id?.trim() ||
+    "permit";
+  const targetNoticeId =
+    tokenPreview.nid || buildFirestoreNoticeId(effectiveToken, permitHint);
+
+  useEffect(() => {
+    if (!shouldRaceCloudProviders) {
+      return;
+    }
+
+    let cancelled = false;
+    let remoteSettled = false;
+
+    const applyRemoteForm = (form: AdminNoticeFormData | null | undefined) => {
+      if (cancelled || remoteSettled || !form) {
+        return;
+      }
+      remoteSettled = true;
+      setLiveFormOverride({ token: effectiveToken, form });
+    };
+
+    const cachedNotice = loadCachedCloudNotices().find(
+      (item) => item.id === targetNoticeId || item.token === effectiveToken
+    );
+    if (cachedNotice?.form) {
+      void Promise.resolve(cachedNotice.form).then((form) => {
+        if (!cancelled && !remoteSettled) {
+          setLiveFormOverride({ token: effectiveToken, form });
+        }
+      });
+    }
+
+    const hasFirebaseSession = (() => {
+      try {
+        return Boolean(getFirebaseAuth().currentUser);
+      } catch {
+        return false;
+      }
+    })();
+
+    if (targetNoticeId.length >= 16 || hasFirebaseSession) {
+      void fetchSingleNoticeByIdFromFirestore(targetNoticeId)
+        .then((record) => applyRemoteForm(record?.form))
+        .catch(() => undefined);
+    }
+
+    const activeSessions = listActiveDriveSessionEntries();
+    if (activeSessions.length > 0) {
+      const cachedAccounts = loadCachedDriveAccounts();
+      for (const session of activeSessions) {
+        void (async () => {
+          const cachedAccount = cachedAccounts.find(
+            (acc) => acc.email.toLowerCase() === session.email.toLowerCase()
+          );
+          const folderId = cachedAccount?.folderId
+            ? cachedAccount.folderId
+            : (
+                await ensureDriveProjectFolder(
+                  session.accessToken,
+                  undefined,
+                  session.email
+                )
+              ).folderId;
+
+          const backup = await findNoticeBackupByNoticeIdInDrive(
+            session.accessToken,
+            folderId,
+            targetNoticeId
+          );
+          applyRemoteForm(backup?.noticeData);
+        })().catch(() => undefined);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveToken, shouldRaceCloudProviders, targetNoticeId]);
+
+  const content =
+    liveFormOverride && liveFormOverride.token === effectiveToken
+      ? buildVerificationContentFromForm(liveFormOverride.form)
+      : fallbackContent;
 
   return {
     content,

@@ -35,7 +35,7 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
   const [viewMode, setViewMode] = useState<SavedLinksViewMode>("grid");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
-  const didInitialQuickLoadRef = useRef(false);
+  const lastLoadKeyRef = useRef<string | null>(null);
 
   const { copiedId, recentLinks, copyShareUrl, removeHistoryItem } =
     useAdminNoticeBuilder(initialToken);
@@ -50,10 +50,14 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
   } = useCloudStorageSync();
 
   useEffect(() => {
-    if (!isAuthReady || !isConnected || didInitialQuickLoadRef.current) {
+    if (!isAuthReady) {
       return;
     }
-    didInitialQuickLoadRef.current = true;
+    const loadKey = isConnected ? "connected" : "offline";
+    if (lastLoadKeyRef.current === loadKey) {
+      return;
+    }
+    lastLoadKeyRef.current = loadKey;
     void quickLoadCloudLinks();
   }, [isAuthReady, isConnected, quickLoadCloudLinks]);
 
@@ -67,7 +71,12 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
         permitNumber: cloud.permitNumber || "-",
         workerName: cloud.form.workerName || "-",
         state: cloud.status,
-        sourceLabel: cloud.driveFileId ? "Drive + Firebase" : "Firebase",
+        sourceLabel:
+          cloud.storageSource === "drive"
+            ? "Google Drive"
+            : cloud.driveFileId
+              ? "Drive + Firebase"
+              : "Firebase",
         driveEmail: cloud.driveAccountEmail,
         cloudRecord: cloud,
         sortDate: cloud.updatedAt || cloud.createdAt,

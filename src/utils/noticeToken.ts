@@ -106,7 +106,10 @@ function readOptionalString(
 /**
  * Encodes all admin notice form fields into a self-contained UTF-8 JWT-style token.
  */
-export function encodeAdminNoticeToken(data: AdminNoticeFormData): string {
+export function encodeAdminNoticeToken(
+  data: AdminNoticeFormData,
+  noticeId?: string
+): string {
   const cleanId = data.permitNumber.replace(/^TQ/i, "").trim() || "6332223";
 
   const payload = {
@@ -116,6 +119,7 @@ export function encodeAdminNoticeToken(data: AdminNoticeFormData): string {
     start_at: data.startDate,
     end_at: data.endDate,
     v: 1,
+    ...(noticeId ? { nid: noticeId } : {}),
     d: {
       dt: data.documentTitle,
       rt: data.resultText,
@@ -198,6 +202,7 @@ export function parseNoticeToken(rawToken?: string): DecodedNoticeTokenPreview {
   const startAt = readOptionalString(payload, "start_at");
   const endAt = readOptionalString(payload, "end_at");
   const id = readOptionalString(payload, "id");
+  const nid = readOptionalString(payload, "nid");
 
   const state: VerificationResultState | undefined =
     statusStr === "valid" || statusStr === "invalid" ? statusStr : undefined;
@@ -232,6 +237,7 @@ export function parseNoticeToken(rawToken?: string): DecodedNoticeTokenPreview {
     rawToken: token,
     isJwtFormat: true,
     isDefaultToken: false,
+    nid,
     service: readOptionalString(payload, "service"),
     id,
     status: statusStr,

@@ -228,7 +228,10 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     getServerHistorySnapshot
   );
 
-  const token = useMemo(() => encodeAdminNoticeToken(formData), [formData]);
+  const token = useMemo(
+    () => encodeAdminNoticeToken(formData, editingTarget?.cloudNoticeId),
+    [editingTarget?.cloudNoticeId, formData]
+  );
   const relativePath = `/notice-verification/${token}`;
   const fullShareUrl = origin ? `${origin}${relativePath}` : relativePath;
 
