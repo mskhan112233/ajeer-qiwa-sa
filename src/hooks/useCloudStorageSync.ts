@@ -160,14 +160,17 @@ function mergeTwoNoticeRecords(
   const primary = useIncomingCore ? incoming : existing;
   const secondary = useIncomingCore ? existing : incoming;
 
+  const sources = new Set(
+    [existing.storageSource, incoming.storageSource].filter(Boolean)
+  );
   const resolvedSource: SyncedNoticeRecord["storageSource"] =
-    existing.storageSource === "both" ||
-    incoming.storageSource === "both" ||
-    (existing.storageSource &&
-      incoming.storageSource &&
-      existing.storageSource !== incoming.storageSource)
+    sources.has("both") || (sources.has("firebase") && sources.has("drive"))
       ? "both"
-      : primary.storageSource ?? secondary.storageSource;
+      : sources.has("firebase")
+        ? "firebase"
+        : sources.has("drive")
+          ? "drive"
+          : primary.storageSource ?? secondary.storageSource;
 
   return {
     ...primary,
@@ -1696,7 +1699,7 @@ export function useCloudStorageSync() {
             driveFileName: outcome.driveUpload.fileName,
             driveAccountEmail: outcome.uploadedAccountEmail,
             syncedAt: outcome.driveUpload.syncedAt,
-            storageSource: currentUser ? "both" : "drive",
+            storageSource: "drive",
             createdAt: existingRecord?.createdAt || outcome.driveUpload.syncedAt,
             updatedAt: outcome.driveUpload.syncedAt,
           };
