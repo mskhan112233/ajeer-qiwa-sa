@@ -23,6 +23,7 @@ import {
   isPendingDeleted,
   loadCachedCloudNotices,
   loadCachedDriveAccounts,
+  loadLocalBackupArchive,
   loadPendingDeleteQueue,
   loadPendingSyncQueue,
   removeCachedCloudNotice,
@@ -31,6 +32,7 @@ import {
   saveCachedCloudNotices,
   saveCachedDriveAccounts,
   setCachedDriveBackup,
+  upsertLocalBackupArchive,
   upsertPendingDeleteRecord,
   upsertPendingSyncRecord,
 } from "@/utils/cloudCache";
@@ -58,10 +60,12 @@ import {
   saveNoticeToFirestore,
 } from "@/utils/firestoreNotices";
 import {
+  archiveNoticeInDriveBackup,
   deleteNoticeInGoogleDrive,
   downloadDriveNoticeBackup,
   type DriveBackupSummary,
   DriveApiError,
+  ensureDriveBackupFolder,
   ensureDriveProjectFolder,
   fetchDriveStorageQuota,
   isDriveQuotaExhausted,
@@ -524,6 +528,17 @@ export function useCloudStorageSync() {
   const [status, setStatus] = useState<CloudSyncStatus>({
     phase: "idle",
     message: "",
+  });
+  const [backupRestoreStatus, setBackupRestoreStatus] = useState<{
+    isRestoring: boolean;
+    phase: "idle" | "syncing" | "success" | "warning";
+    message: string;
+    restoredCount: number;
+  }>({
+    isRestoring: false,
+    phase: "idle",
+    message: "",
+    restoredCount: 0,
   });
 
   const driveAccountsRef = useRef<DriveAccountEntry[]>([]);
@@ -1332,6 +1347,38 @@ export function useCloudStorageSync() {
         mergeAndCacheNotices([patchedRecord]);
         removePendingSyncRecord(noticeId);
 
+        const archiveNowIso = new Date().toISOString();
+        upsertLocalBackupArchive({
+          id: noticeId,
+          permitNumber,
+          status: params.formData.state,
+          shareUrl: params.shareUrl,
+          token: params.token,
+          driveFolderId: driveUpload.folderId,
+          driveAccountEmail:
+            driveOutcome?.uploadedAccountEmail ||
+            patchedRecord.driveAccountEmail,
+          syncedAt: archiveNowIso,
+          archivedAt: archiveNowIso,
+          noticeData: { ...params.formData },
+        });
+        void (async () => {
+          const email =
+            driveOutcome?.uploadedAccountEmail || patchedRecord.driveAccountEmail;
+          const accToken = email ? loadDriveTokenSession(email) : null;
+          if (email && accToken && driveUpload.folderId) {
+            await archiveNoticeInDriveBackup({
+              accessToken: accToken,
+              parentFolderId: driveUpload.folderId,
+              accountEmail: email,
+              noticeId,
+              formData: params.formData,
+              token: params.token,
+              shareUrl: params.shareUrl,
+            });
+          }
+        })().catch(() => undefined);
+
         if (
           tokenChangedDuringEdit &&
           params.existingTarget?.cloudNoticeId &&
@@ -1396,6 +1443,35 @@ export function useCloudStorageSync() {
           updatedAt: driveUpload.syncedAt,
         });
 
+        const archiveNowIso = new Date().toISOString();
+        upsertLocalBackupArchive({
+          id: noticeId,
+          permitNumber,
+          status: params.formData.state,
+          shareUrl: params.shareUrl,
+          token: params.token,
+          driveFolderId: driveUpload.folderId,
+          driveAccountEmail: driveOutcome?.uploadedAccountEmail || undefined,
+          syncedAt: archiveNowIso,
+          archivedAt: archiveNowIso,
+          noticeData: { ...params.formData },
+        });
+        void (async () => {
+          const email = driveOutcome?.uploadedAccountEmail;
+          const accToken = email ? loadDriveTokenSession(email) : null;
+          if (email && accToken && driveUpload.folderId) {
+            await archiveNoticeInDriveBackup({
+              accessToken: accToken,
+              parentFolderId: driveUpload.folderId,
+              accountEmail: email,
+              noticeId,
+              formData: params.formData,
+              token: params.token,
+              shareUrl: params.shareUrl,
+            });
+          }
+        })().catch(() => undefined);
+
         setStatus({
           phase: "success",
           message: `تم حفظ التصريح (${driveOnlyRecord.permitNumber}) في Google Drive (${driveOutcome?.uploadedAccountEmail || ""}) بنجاح.`,
@@ -1406,6 +1482,18 @@ export function useCloudStorageSync() {
       }
 
       if (firestoreRecord) {
+        const archiveNowIso = new Date().toISOString();
+        upsertLocalBackupArchive({
+          id: noticeId,
+          permitNumber,
+          status: params.formData.state,
+          shareUrl: params.shareUrl,
+          token: params.token,
+          syncedAt: archiveNowIso,
+          archivedAt: archiveNowIso,
+          noticeData: { ...params.formData },
+        });
+
         upsertPendingSyncRecord({
           id: noticeId,
           formData: params.formData,
@@ -1484,6 +1572,69 @@ export function useCloudStorageSync() {
           ? cloudNotices.find((item) => item.id === target)
           : target;
       const currentUser = adminUser ?? getFirebaseAuth().currentUser;
+
+      // Archive a persistent backup snapshot locally + in Google Drive `backup/` before deleting active files.
+      if (record?.form && record?.token) {
+        const deletedTimestamp = new Date().toISOString();
+        upsertLocalBackupArchive({
+          id: noticeId,
+          permitNumber: record.permitNumber,
+          status: record.status,
+          shareUrl: record.shareUrl || `/notice-verification/${record.token}`,
+          token: record.token,
+          driveFolderId: record.driveFolderId,
+          driveAccountEmail: record.driveAccountEmail,
+          syncedAt: record.syncedAt || record.updatedAt || deletedTimestamp,
+          archivedAt: deletedTimestamp,
+          deletedAt: deletedTimestamp,
+          noticeData: { ...record.form },
+        });
+
+        const preferredEmail = record.driveAccountEmail?.toLowerCase() ?? "";
+        const backupCandidates = buildCandidateDriveAccounts(
+          driveAccountsRef.current
+        )
+          .filter((acc) => Boolean(loadDriveTokenSession(acc.email)))
+          .sort((a, b) => {
+            if (preferredEmail) {
+              if (a.email.toLowerCase() === preferredEmail) return -1;
+              if (b.email.toLowerCase() === preferredEmail) return 1;
+            }
+            return a.priority - b.priority;
+          });
+
+        for (const backupAccount of backupCandidates) {
+          const backupToken = loadDriveTokenSession(backupAccount.email);
+          if (!backupToken) {
+            continue;
+          }
+          try {
+            const parentFolderId = backupAccount.folderId
+              ? backupAccount.folderId
+              : (
+                  await ensureDriveProjectFolder(
+                    backupToken,
+                    undefined,
+                    backupAccount.email
+                  )
+                ).folderId;
+
+            await archiveNoticeInDriveBackup({
+              accessToken: backupToken,
+              parentFolderId,
+              accountEmail: backupAccount.email,
+              noticeId,
+              formData: record.form,
+              token: record.token,
+              shareUrl: record.shareUrl || `/notice-verification/${record.token}`,
+              deletedAt: deletedTimestamp,
+            });
+            break;
+          } catch {
+            // Continue gracefully to next backup Gmail account without blocking delete.
+          }
+        }
+      }
 
       upsertPendingDeleteRecord({
         id: noticeId,
@@ -1810,6 +1961,376 @@ export function useCloudStorageSync() {
     updateDriveAccountsState,
   ]);
 
+  const restoreBackupFromDriveByDays = useCallback(
+    async (requestedDays: number): Promise<number> => {
+      const days = Math.max(1, Math.min(3650, Math.floor(requestedDays) || 7));
+      const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+
+      let currentUser = adminUser ?? getFirebaseAuth().currentUser;
+      let candidates = buildCandidateDriveAccounts(
+        driveAccountsRef.current
+      ).filter((acc) => Boolean(loadDriveTokenSession(acc.email)));
+
+      const localArchiveItems = loadLocalBackupArchive();
+      if (candidates.length === 0 && localArchiveItems.length === 0) {
+        if (!currentUser) {
+          const connected = await connectGoogleDrive();
+          if (connected) {
+            currentUser = connected.user;
+            candidates = buildCandidateDriveAccounts(
+              driveAccountsRef.current
+            ).filter((acc) => Boolean(loadDriveTokenSession(acc.email)));
+          }
+        } else {
+          await addBackupDriveAccount();
+          candidates = buildCandidateDriveAccounts(
+            driveAccountsRef.current
+          ).filter((acc) => Boolean(loadDriveTokenSession(acc.email)));
+        }
+      }
+
+      if (candidates.length === 0 && localArchiveItems.length === 0) {
+        setBackupRestoreStatus({
+          isRestoring: false,
+          phase: "warning",
+          message: "يرجى ربط حساب Google Drive أولاً لاسترجاع النسخة الاحتياطية.",
+          restoredCount: 0,
+        });
+        return 0;
+      }
+
+      setBackupRestoreStatus({
+        isRestoring: true,
+        phase: "syncing",
+        message: `جاري فحص واسترجاع النسخة الاحتياطية لآخر ${days} يوم من Google Drive...`,
+        restoredCount: 0,
+      });
+
+      try {
+        interface RestorableBackupEntry {
+          noticeId: string;
+          permitNumber: string;
+          formData: AdminNoticeFormData;
+          token: string;
+          shareUrl: string;
+          timestampIso: string;
+          timestampMs: number;
+          accountEmail: string;
+          parentFolderId: string;
+        }
+
+        const collected = new Map<string, RestorableBackupEntry>();
+
+        for (const localBackup of localArchiveItems) {
+          if (!localBackup?.token || !localBackup.noticeData) {
+            continue;
+          }
+          const rawTs =
+            localBackup.deletedAt ||
+            localBackup.archivedAt ||
+            localBackup.syncedAt ||
+            new Date().toISOString();
+          const tsMs = Date.parse(rawTs);
+          if (!Number.isNaN(tsMs) && tsMs < cutoffMs) {
+            continue;
+          }
+          const permitNumber =
+            localBackup.permitNumber ||
+            localBackup.noticeData.permitNumber.trim() ||
+            "permit";
+          const noticeId =
+            localBackup.id ||
+            buildFirestoreNoticeId(localBackup.token, permitNumber);
+
+          collected.set(noticeId, {
+            noticeId,
+            permitNumber,
+            formData: localBackup.noticeData,
+            token: localBackup.token,
+            shareUrl:
+              localBackup.shareUrl ||
+              `/notice-verification/${localBackup.token}`,
+            timestampIso: rawTs,
+            timestampMs: Number.isNaN(tsMs) ? Date.now() : tsMs,
+            accountEmail:
+              localBackup.driveAccountEmail ||
+              candidates[0]?.email ||
+              AUTHORIZED_ADMIN_EMAIL,
+            parentFolderId:
+              localBackup.driveFolderId || candidates[0]?.folderId || "",
+          });
+        }
+
+        await Promise.allSettled(
+          candidates.map(async (account) => {
+            const accToken = loadDriveTokenSession(account.email);
+            if (!accToken) {
+              return;
+            }
+
+            const parentFolderId = account.folderId
+              ? account.folderId
+              : (
+                  await ensureDriveProjectFolder(
+                    accToken,
+                    undefined,
+                    account.email
+                  )
+                ).folderId;
+
+            const backupFolder = await ensureDriveBackupFolder(
+              accToken,
+              parentFolderId,
+              account.email
+            );
+
+            let nextPageToken: string | undefined;
+            do {
+              const page = await listDriveNoticeBackupsPage(
+                accToken,
+                backupFolder.folderId,
+                20,
+                nextPageToken
+              );
+
+              const recentFiles = page.files.filter((file) => {
+                if (!file.modifiedTime) {
+                  return true;
+                }
+                const parsedMs = Date.parse(file.modifiedTime);
+                return Number.isNaN(parsedMs) || parsedMs >= cutoffMs;
+              });
+
+              for (
+                let i = 0;
+                i < recentFiles.length;
+                i += DRIVE_DOWNLOAD_BATCH_SIZE
+              ) {
+                const slice = recentFiles.slice(
+                  i,
+                  i + DRIVE_DOWNLOAD_BATCH_SIZE
+                );
+                const settled = await Promise.allSettled(
+                  slice.map((file) =>
+                    downloadDriveNoticeBackup(accToken, file.fileId).then(
+                      (backup) => ({ file, backup })
+                    )
+                  )
+                );
+
+                for (const outcome of settled) {
+                  if (outcome.status !== "fulfilled") {
+                    continue;
+                  }
+                  const { file, backup } = outcome.value;
+                  if (!backup?.token || !backup.noticeData) {
+                    continue;
+                  }
+
+                  const rawTs =
+                    backup.deletedAt ||
+                    backup.archivedAt ||
+                    backup.syncedAt ||
+                    file.modifiedTime ||
+                    new Date().toISOString();
+                  const tsMs = Date.parse(rawTs);
+                  if (!Number.isNaN(tsMs) && tsMs < cutoffMs) {
+                    continue;
+                  }
+
+                  const permitNumber =
+                    backup.permitNumber ||
+                    backup.noticeData.permitNumber.trim() ||
+                    "permit";
+                  const noticeId =
+                    backup.id ||
+                    buildFirestoreNoticeId(backup.token, permitNumber);
+
+                  const existing = collected.get(noticeId);
+                  if (!existing || tsMs > existing.timestampMs) {
+                    collected.set(noticeId, {
+                      noticeId,
+                      permitNumber,
+                      formData: backup.noticeData,
+                      token: backup.token,
+                      shareUrl:
+                        backup.shareUrl ||
+                        `/notice-verification/${backup.token}`,
+                      timestampIso: rawTs,
+                      timestampMs: Number.isNaN(tsMs) ? Date.now() : tsMs,
+                      accountEmail: backup.driveAccountEmail || account.email,
+                      parentFolderId,
+                    });
+                  }
+                }
+              }
+
+              const hitOlderCutoff =
+                page.files.length > 0 && recentFiles.length < page.files.length;
+              nextPageToken = hitOlderCutoff ? undefined : page.nextPageToken;
+            } while (nextPageToken);
+          })
+        );
+
+        const itemsToRestore = Array.from(collected.values()).sort(
+          (a, b) => b.timestampMs - a.timestampMs
+        );
+
+        if (itemsToRestore.length === 0) {
+          setBackupRestoreStatus({
+            isRestoring: false,
+            phase: "warning",
+            message: `لم يتم العثور على بيانات محفوظة في النسخة الاحتياطية ضمن آخر ${days} يوم.`,
+            restoredCount: 0,
+          });
+          return 0;
+        }
+
+        const restoredRecords: SyncedNoticeRecord[] = [];
+        for (
+          let i = 0;
+          i < itemsToRestore.length;
+          i += DRIVE_DOWNLOAD_BATCH_SIZE
+        ) {
+          const batch = itemsToRestore.slice(i, i + DRIVE_DOWNLOAD_BATCH_SIZE);
+          const batchSettled = await Promise.allSettled(
+            batch.map(async (item) => {
+              removePendingDeleteRecord(item.noticeId);
+
+              const accToken =
+                loadDriveTokenSession(item.accountEmail) ??
+                (candidates[0]?.email
+                  ? loadDriveTokenSession(candidates[0].email)
+                  : null);
+
+              const driveTask = (async () => {
+                if (!accToken || !item.parentFolderId) {
+                  return null;
+                }
+                return upsertNoticeInGoogleDrive({
+                  accessToken: accToken,
+                  folderId: item.parentFolderId,
+                  accountEmail: item.accountEmail,
+                  formData: item.formData,
+                  token: item.token,
+                  shareUrl: item.shareUrl,
+                  noticeId: item.noticeId,
+                });
+              })();
+
+              const driveUpload = await driveTask.catch(() => null);
+
+              let savedRecord: SyncedNoticeRecord;
+              if (currentUser) {
+                savedRecord = await saveNoticeToFirestore({
+                  existingNoticeId: item.noticeId,
+                  formData: item.formData,
+                  token: item.token,
+                  shareUrl: item.shareUrl,
+                  driveFileId: driveUpload?.fileId,
+                  driveFolderId: driveUpload?.folderId || item.parentFolderId,
+                  driveFileUrl: driveUpload?.fileUrl,
+                  driveFileName: driveUpload?.fileName,
+                  driveAccountEmail: item.accountEmail,
+                  syncedAt: driveUpload?.syncedAt || item.timestampIso,
+                })
+                  .then(
+                    (saved): SyncedNoticeRecord => ({
+                      ...saved,
+                      storageSource: driveUpload ? "both" : "firebase",
+                    })
+                  )
+                  .catch(() => ({
+                    id: item.noticeId,
+                    status: item.formData.state,
+                    permitNumber: item.permitNumber,
+                    token: item.token,
+                    shareUrl: item.shareUrl,
+                    ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+                    form: { ...item.formData },
+                    driveFileId: driveUpload?.fileId,
+                    driveFolderId: driveUpload?.folderId || item.parentFolderId,
+                    driveFileUrl: driveUpload?.fileUrl,
+                    driveFileName: driveUpload?.fileName,
+                    driveAccountEmail: item.accountEmail,
+                    syncedAt: driveUpload?.syncedAt || item.timestampIso,
+                    storageSource: "drive" as const,
+                    createdAt: item.timestampIso,
+                    updatedAt: new Date().toISOString(),
+                  }));
+              } else {
+                upsertPendingSyncRecord({
+                  id: item.noticeId,
+                  formData: item.formData,
+                  token: item.token,
+                  shareUrl: item.shareUrl,
+                  needsFirestore: true,
+                  needsDrive: false,
+                  updatedAt: new Date().toISOString(),
+                });
+                savedRecord = {
+                  id: item.noticeId,
+                  status: item.formData.state,
+                  permitNumber: item.permitNumber,
+                  token: item.token,
+                  shareUrl: item.shareUrl,
+                  ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+                  form: { ...item.formData },
+                  driveFileId: driveUpload?.fileId,
+                  driveFolderId: driveUpload?.folderId || item.parentFolderId,
+                  driveFileUrl: driveUpload?.fileUrl,
+                  driveFileName: driveUpload?.fileName,
+                  driveAccountEmail: item.accountEmail,
+                  syncedAt: driveUpload?.syncedAt || item.timestampIso,
+                  storageSource: "drive",
+                  createdAt: item.timestampIso,
+                  updatedAt: new Date().toISOString(),
+                };
+              }
+
+              return savedRecord;
+            })
+          );
+
+          const batchReady = batchSettled
+            .filter(
+              (res): res is PromiseFulfilledResult<SyncedNoticeRecord> =>
+                res.status === "fulfilled"
+            )
+            .map((res) => res.value);
+
+          if (batchReady.length > 0) {
+            restoredRecords.push(...batchReady);
+            mergeAndCacheNotices(batchReady);
+          }
+        }
+
+        const count = restoredRecords.length;
+        setBackupRestoreStatus({
+          isRestoring: false,
+          phase: "success",
+          message: `تم استرجاع (${count}) تصريح من النسخة الاحتياطية لآخر ${days} يوم وإعادتها إلى Firebase و Google Drive بنجاح.`,
+          restoredCount: count,
+        });
+        return count;
+      } catch {
+        setBackupRestoreStatus({
+          isRestoring: false,
+          phase: "warning",
+          message: "تعذر استرجاع النسخة الاحتياطية حالياً؛ يرجى التحقق من اتصال Google Drive والمحاولة مرة أخرى.",
+          restoredCount: 0,
+        });
+        return 0;
+      }
+    },
+    [
+      addBackupDriveAccount,
+      adminUser,
+      connectGoogleDrive,
+      mergeAndCacheNotices,
+    ]
+  );
+
   const activeAccount =
     driveAccounts.find(
       (acc) => acc.status !== "full" && acc.status !== "disabled"
@@ -1829,6 +2350,7 @@ export function useCloudStorageSync() {
     activeAccount,
     cloudNotices,
     syncStatus: status,
+    backupRestoreStatus,
     hasLiveSessionForEmail,
     connectGoogleDrive,
     addBackupDriveAccount,
@@ -1839,5 +2361,6 @@ export function useCloudStorageSync() {
     syncNoticeToCloud,
     deleteCloudNotice,
     quickLoadCloudLinks,
+    restoreBackupFromDriveByDays,
   };
 }

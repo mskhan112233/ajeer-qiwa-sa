@@ -9,6 +9,7 @@ const CLOUD_NOTICES_CACHE_KEY = "ajeer_cloud_notices_cache_v1";
 const DRIVE_FILES_CACHE_KEY = "ajeer_drive_file_cache_v1";
 const PENDING_SYNC_QUEUE_KEY = "ajeer_pending_sync_queue_v1";
 const PENDING_DELETE_QUEUE_KEY = "ajeer_pending_delete_queue_v1";
+const LOCAL_BACKUP_ARCHIVE_KEY = "ajeer_local_backup_archive_v1";
 
 export interface CachedDriveBackupPayload {
   id?: string;
@@ -19,6 +20,8 @@ export interface CachedDriveBackupPayload {
   driveFolderId?: string;
   driveAccountEmail?: string;
   syncedAt?: string;
+  archivedAt?: string;
+  deletedAt?: string;
   noticeData?: AdminNoticeFormData;
 }
 
@@ -287,6 +290,58 @@ export function isPendingDeleted(id: string, token?: string): boolean {
 }
 
 /**
+ * Mirrors an archive backup entry locally so day-filtered restore also works offline.
+ */
+export function upsertLocalBackupArchive(entry: CachedDriveBackupPayload): void {
+  if (!entry.id && !entry.token) {
+    return;
+  }
+
+  const current = loadLocalBackupArchive();
+  const next = [
+    entry,
+    ...current.filter(
+      (item) =>
+        (entry.id ? item.id !== entry.id : true) &&
+        (entry.token ? item.token !== entry.token : true)
+    ),
+  ].slice(0, 250);
+
+  if (typeof window === "undefined") {
+    return;
+  }
+  let limit = next.length;
+  while (limit >= 0) {
+    try {
+      window.localStorage.setItem(
+        LOCAL_BACKUP_ARCHIVE_KEY,
+        JSON.stringify(next.slice(0, limit))
+      );
+      return;
+    } catch {
+      if (limit <= 20) {
+        return;
+      }
+      limit = Math.floor(limit / 2);
+    }
+  }
+}
+
+/**
+ * Reads archived backup entries preserved in browser cache.
+ */
+export function loadLocalBackupArchive(): CachedDriveBackupPayload[] {
+  const parsed = readJsonStorage<unknown>(LOCAL_BACKUP_ARCHIVE_KEY, []);
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  return parsed.filter(
+    (item): item is CachedDriveBackupPayload =>
+      Boolean(item) && typeof item === "object"
+  );
+}
+
+/**
  * Clears cloud cache mirrors on explicit admin sign-out.
  */
 export function clearAllCloudCaches(): void {
@@ -300,6 +355,7 @@ export function clearAllCloudCaches(): void {
     window.localStorage.removeItem(DRIVE_FILES_CACHE_KEY);
     window.localStorage.removeItem(PENDING_SYNC_QUEUE_KEY);
     window.localStorage.removeItem(PENDING_DELETE_QUEUE_KEY);
+    window.localStorage.removeItem(LOCAL_BACKUP_ARCHIVE_KEY);
   } catch {
     // Ignore cleanup errors.
   }

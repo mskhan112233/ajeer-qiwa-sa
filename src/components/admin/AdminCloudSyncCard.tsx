@@ -10,6 +10,13 @@ import type {
 } from "@/types/verification";
 import { formatStorageBytes } from "@/utils/googleDriveSync";
 
+interface BackupRestoreStatusState {
+  isRestoring: boolean;
+  phase: "idle" | "syncing" | "success" | "warning";
+  message: string;
+  restoredCount: number;
+}
+
 interface AdminCloudSyncCardProps {
   authorizedEmail: string;
   isAuthReady: boolean;
@@ -20,6 +27,7 @@ interface AdminCloudSyncCardProps {
   driveAccounts: readonly DriveAccountEntry[];
   cloudNotices: readonly SyncedNoticeRecord[];
   syncStatus: CloudSyncStatus;
+  backupRestoreStatus: BackupRestoreStatusState;
   copiedId: string | null;
   hasLiveSessionForEmail: (email: string) => boolean;
   onConnectPrimary: () => void;
@@ -29,9 +37,11 @@ interface AdminCloudSyncCardProps {
   onRemoveAccount: (account: DriveAccountEntry) => void;
   onDisconnect: () => void;
   onSyncCurrent: () => void;
+  onRestoreBackup: (days: number) => void;
   onCopyItem: (token: string, id: string) => void;
   onDeleteItem: (record: SyncedNoticeRecord) => void;
   backToAdminHref: string;
+  savedLinksHref: string;
 }
 
 /**
@@ -48,6 +58,7 @@ export function AdminCloudSyncCard({
   driveAccounts,
   cloudNotices,
   syncStatus,
+  backupRestoreStatus,
   copiedId,
   hasLiveSessionForEmail,
   onConnectPrimary,
@@ -57,11 +68,24 @@ export function AdminCloudSyncCard({
   onRemoveAccount,
   onDisconnect,
   onSyncCurrent,
+  onRestoreBackup,
   onCopyItem,
   onDeleteItem,
   backToAdminHref,
+  savedLinksHref,
 }: AdminCloudSyncCardProps) {
   const [newAccountEmail, setNewAccountEmail] = useState<string>("");
+  const [backupDaysInput, setBackupDaysInput] = useState<string>("7");
+
+  const parsedBackupDays = Math.max(
+    1,
+    Math.min(3650, Math.floor(Number(backupDaysInput) || 7))
+  );
+
+  const handleRestoreSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    onRestoreBackup(parsedBackupDays);
+  };
 
   const isBusy =
     syncStatus.phase === "connecting" || syncStatus.phase === "syncing";
@@ -230,6 +254,8 @@ export function AdminCloudSyncCard({
 
         <form className="adminAddEmailForm" onSubmit={handleAddAccountSubmit}>
           <input
+            id="drive-backup-email"
+            name="driveBackupEmail"
             type="email"
             dir="ltr"
             value={newAccountEmail}
@@ -382,6 +408,99 @@ export function AdminCloudSyncCard({
             حسابات Gmail إضافية.
           </div>
         )}
+      </section>
+
+      <section
+        className="adminCard"
+        aria-labelledby="drive-backup-restore-heading"
+      >
+        <div className="adminCard__header">
+          <div className="adminCard__titleWrap">
+            <span className="adminCard__step">↺</span>
+            <h2
+              id="drive-backup-restore-heading"
+              className="adminCard__title"
+            >
+              النسخة الاحتياطية والاسترجاع من Google Drive (Backup)
+            </h2>
+          </div>
+        </div>
+
+        <p className="adminLinkHelper">
+          عند حذف أي تصريح يتم حذفه نهائياً من Firebase وملفاته النشطة، مع
+          الاحتفاظ بنسخة احتياطية آمنة داخل مجلد{" "}
+          <strong dir="ltr">backup</strong> في Google Drive. اختر المدة
+          الزمنية (7 أيام أو 30 يوماً أو أدخل أي عدد أيام مخصص) لاسترجاع
+          الروابط والبيانات فوراً.
+        </p>
+
+        <form className="adminBackupControls" onSubmit={handleRestoreSubmit}>
+          <div className="adminBackupPresets" role="group" aria-label="اختر مدة النسخة الاحتياطية">
+            {[
+              { days: 7, label: "آخر 7 أيام" },
+              { days: 30, label: "آخر 30 يوماً" },
+              { days: 90, label: "آخر 90 يوماً" },
+            ].map((preset) => (
+              <button
+                key={preset.days}
+                type="button"
+                className={
+                  parsedBackupDays === preset.days
+                    ? "adminBackupPresetBtn adminBackupPresetBtn--active"
+                    : "adminBackupPresetBtn"
+                }
+                disabled={isBusy || backupRestoreStatus.isRestoring}
+                onClick={() => setBackupDaysInput(String(preset.days))}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="adminBackupCustomRow">
+            <label
+              htmlFor="backup-restore-days"
+              className="adminBackupCustomLabel"
+            >
+              عدد الأيام:
+            </label>
+            <input
+              id="backup-restore-days"
+              name="backupRestoreDays"
+              type="number"
+              min={1}
+              max={3650}
+              dir="ltr"
+              value={backupDaysInput}
+              onChange={(event) => setBackupDaysInput(event.target.value)}
+              placeholder="7"
+              className="adminField__input adminBackupCustomInput"
+            />
+            <button
+              type="submit"
+              className="adminBtn adminBtn--primary"
+              disabled={isBusy || backupRestoreStatus.isRestoring}
+            >
+              {backupRestoreStatus.isRestoring
+                ? "جاري استرجاع النسخة الاحتياطية..."
+                : `استرجاع النسخة الاحتياطية (آخر ${parsedBackupDays} يوم)`}
+            </button>
+          </div>
+        </form>
+
+        {backupRestoreStatus.message ? (
+          <div
+            className={`adminCloudAlert adminCloudAlert--${backupRestoreStatus.phase}`}
+            role="status"
+          >
+            <span>{backupRestoreStatus.message}</span>
+            {backupRestoreStatus.restoredCount > 0 ? (
+              <a href={savedLinksHref} className="adminCloudAlert__link">
+                عرض الروابط المسترجعة ↗
+              </a>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       {cloudNotices.length > 0 ? (

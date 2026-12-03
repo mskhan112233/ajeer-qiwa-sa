@@ -10,6 +10,7 @@ import type {
   DriveStorageQuota,
 } from "@/types/verification";
 import {
+  type CachedDriveBackupPayload,
   getCachedDriveBackup,
   setCachedDriveBackup,
 } from "@/utils/cloudCache";
@@ -19,6 +20,7 @@ const DRIVE_ABOUT_API_URL = "https://www.googleapis.com/drive/v3/about";
 const DRIVE_FILES_API_URL = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD_API_URL = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
+export const GOOGLE_DRIVE_BACKUP_SUBFOLDER_NAME = "backup";
 
 interface DriveFileApiRecord {
   id: string;
@@ -332,50 +334,87 @@ export async function ensureDriveProjectFolder(
 }
 
 /**
- * Creates or updates a formatted JSON backup file for a saved verification notice inside
- * the `ajeer-qiwa-sa` Google Drive folder of the chosen Google account.
+ * Ensures the dedicated `backup` archive subfolder exists inside the `ajeer-qiwa-sa` folder
+ * so archived/deleted notice backups stay separated from active `/next/saved` listings.
  */
-export async function upsertNoticeInGoogleDrive(params: {
+export async function ensureDriveBackupFolder(
+  accessToken: string,
+  parentFolderId: string,
+  ownerEmail = AUTHORIZED_ADMIN_EMAIL
+): Promise<DriveFolderConfig> {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+  };
+
+  const queryValue = `'${escapeDriveQueryValue(parentFolderId)}' in parents and name = '${GOOGLE_DRIVE_BACKUP_SUBFOLDER_NAME}' and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`;
+  const searchParams = new URLSearchParams({
+    q: queryValue,
+    fields: "files(id,name,webViewLink)",
+    spaces: "drive",
+    pageSize: "5",
+  });
+
+  const listRes = await fetch(`${DRIVE_FILES_API_URL}?${searchParams.toString()}`, {
+    headers,
+  });
+
+  if (!listRes.ok) {
+    throw await parseDriveErrorResponse(listRes);
+  }
+
+  const listJson = (await listRes.json()) as DriveFilesListResponse;
+  const matched = listJson.files?.[0];
+  if (matched?.id) {
+    return {
+      folderId: matched.id,
+      folderName: matched.name || GOOGLE_DRIVE_BACKUP_SUBFOLDER_NAME,
+      folderUrl: buildFolderWebUrl(matched.id, matched.webViewLink),
+      ownerEmail,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const createRes = await fetch(
+    `${DRIVE_FILES_API_URL}?fields=id,name,webViewLink`,
+    {
+      method: "POST",
+      headers: {
+        ...headers,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({
+        name: GOOGLE_DRIVE_BACKUP_SUBFOLDER_NAME,
+        mimeType: FOLDER_MIME_TYPE,
+        parents: [parentFolderId],
+        description:
+          "Ajeer Verification Archive & Deleted Backup Folder (ajeer-qiwa-sa-b4d2e)",
+      }),
+    }
+  );
+
+  if (!createRes.ok) {
+    throw await parseDriveErrorResponse(createRes);
+  }
+
+  const created = (await createRes.json()) as DriveFileApiRecord;
+  return {
+    folderId: created.id,
+    folderName: created.name || GOOGLE_DRIVE_BACKUP_SUBFOLDER_NAME,
+    folderUrl: buildFolderWebUrl(created.id, created.webViewLink),
+    ownerEmail,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+async function upsertJsonFileInDriveFolder(params: {
   accessToken: string;
   folderId: string;
-  accountEmail: string;
-  formData: AdminNoticeFormData;
-  token: string;
-  shareUrl: string;
+  fileName: string;
+  filePayload: string;
   existingFileId?: string;
-  noticeId?: string;
-}): Promise<UploadedDriveNoticeFile> {
-  const {
-    accessToken,
-    folderId,
-    accountEmail,
-    formData,
-    token,
-    shareUrl,
-    existingFileId,
-  } = params;
-  const permitNumber = formData.permitNumber.trim() || "permit";
-  const noticeId =
-    params.noticeId?.trim() || buildFirestoreNoticeId(token, permitNumber);
-  const fileName = `ajeer-${noticeId}.json`;
-  const syncedAt = new Date().toISOString();
-
-  const filePayload = JSON.stringify(
-    {
-      id: noticeId,
-      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
-      driveAccountEmail: accountEmail,
-      permitNumber,
-      status: formData.state,
-      shareUrl,
-      token,
-      driveFolderId: folderId,
-      syncedAt,
-      noticeData: formData,
-    },
-    null,
-    2
-  );
+}): Promise<{ fileId: string; fileName: string; fileUrl: string }> {
+  const { accessToken, folderId, fileName, filePayload, existingFileId } =
+    params;
 
   let targetFileId = existingFileId;
   if (!targetFileId) {
@@ -454,8 +493,127 @@ export async function upsertNoticeInGoogleDrive(params: {
     fileId: uploaded.id,
     fileName: uploaded.name || fileName,
     fileUrl: buildFileWebUrl(uploaded.id, uploaded.webViewLink),
+  };
+}
+
+/**
+ * Creates or updates a formatted JSON backup file for a saved verification notice inside
+ * the `ajeer-qiwa-sa` Google Drive folder of the chosen Google account.
+ */
+export async function upsertNoticeInGoogleDrive(params: {
+  accessToken: string;
+  folderId: string;
+  accountEmail: string;
+  formData: AdminNoticeFormData;
+  token: string;
+  shareUrl: string;
+  existingFileId?: string;
+  noticeId?: string;
+}): Promise<UploadedDriveNoticeFile> {
+  const {
+    accessToken,
+    folderId,
+    accountEmail,
+    formData,
+    token,
+    shareUrl,
+    existingFileId,
+  } = params;
+  const permitNumber = formData.permitNumber.trim() || "permit";
+  const noticeId =
+    params.noticeId?.trim() || buildFirestoreNoticeId(token, permitNumber);
+  const fileName = `ajeer-${noticeId}.json`;
+  const syncedAt = new Date().toISOString();
+
+  const filePayload = JSON.stringify(
+    {
+      id: noticeId,
+      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      driveAccountEmail: accountEmail,
+      permitNumber,
+      status: formData.state,
+      shareUrl,
+      token,
+      driveFolderId: folderId,
+      syncedAt,
+      noticeData: formData,
+    },
+    null,
+    2
+  );
+
+  const uploaded = await upsertJsonFileInDriveFolder({
+    accessToken,
+    folderId,
+    fileName,
+    filePayload,
+    existingFileId,
+  });
+
+  return {
+    fileId: uploaded.fileId,
+    fileName: uploaded.fileName,
+    fileUrl: uploaded.fileUrl,
     folderId,
     syncedAt,
+  };
+}
+
+/**
+ * Writes or updates a persistent archive backup snapshot inside `ajeer-qiwa-sa/backup/`
+ * so deleted or lost records can be restored within a chosen day window.
+ */
+export async function archiveNoticeInDriveBackup(params: {
+  accessToken: string;
+  parentFolderId: string;
+  accountEmail: string;
+  noticeId: string;
+  formData: AdminNoticeFormData;
+  token: string;
+  shareUrl: string;
+  deletedAt?: string;
+}): Promise<UploadedDriveNoticeFile> {
+  const backupFolder = await ensureDriveBackupFolder(
+    params.accessToken,
+    params.parentFolderId,
+    params.accountEmail
+  );
+  const permitNumber = params.formData.permitNumber.trim() || "permit";
+  const nowIso = new Date().toISOString();
+  const fileName = `backup-${params.noticeId}.json`;
+
+  const filePayload = JSON.stringify(
+    {
+      id: params.noticeId,
+      ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+      driveAccountEmail: params.accountEmail,
+      permitNumber,
+      status: params.formData.state,
+      shareUrl: params.shareUrl,
+      token: params.token,
+      driveFolderId: params.parentFolderId,
+      syncedAt: nowIso,
+      archivedAt: nowIso,
+      ...(params.deletedAt ? { deletedAt: params.deletedAt } : {}),
+      noticeData: params.formData,
+    },
+    null,
+    2
+  );
+
+  const uploaded = await upsertJsonFileInDriveFolder({
+    accessToken: params.accessToken,
+    folderId: backupFolder.folderId,
+    fileName,
+    filePayload,
+  });
+
+  return {
+    fileId: uploaded.fileId,
+    fileName: uploaded.fileName,
+    fileUrl: uploaded.fileUrl,
+    folderId: backupFolder.folderId,
+    syncedAt: nowIso,
   };
 }
 
@@ -583,17 +741,7 @@ export async function findNoticeBackupByNoticeIdInDrive(
 export async function downloadDriveNoticeBackup(
   accessToken: string,
   fileId: string
-): Promise<{
-  id?: string;
-  permitNumber?: string;
-  status?: "valid" | "invalid";
-  shareUrl?: string;
-  token?: string;
-  driveFolderId?: string;
-  driveAccountEmail?: string;
-  syncedAt?: string;
-  noticeData?: AdminNoticeFormData;
-} | null> {
+): Promise<CachedDriveBackupPayload | null> {
   const res = await fetch(
     `${DRIVE_FILES_API_URL}/${encodeURIComponent(fileId)}?alt=media`,
     {
@@ -612,17 +760,7 @@ export async function downloadDriveNoticeBackup(
   }
 
   try {
-    return (await res.json()) as {
-      id?: string;
-      permitNumber?: string;
-      status?: "valid" | "invalid";
-      shareUrl?: string;
-      token?: string;
-      driveFolderId?: string;
-      driveAccountEmail?: string;
-      syncedAt?: string;
-      noticeData?: AdminNoticeFormData;
-    };
+    return (await res.json()) as CachedDriveBackupPayload;
   } catch {
     return null;
   }

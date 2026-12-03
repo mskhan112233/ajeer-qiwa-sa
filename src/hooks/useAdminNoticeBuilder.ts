@@ -28,6 +28,7 @@ import {
   removeCachedCloudNotice,
   removePendingDeleteRecord,
   saveCachedCloudNotices,
+  upsertLocalBackupArchive,
 } from "@/utils/cloudCache";
 import {
   getFirebaseAuth,
@@ -532,6 +533,16 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       updatedAt: nowIso,
     };
     saveCachedCloudNotices([localMirrorRecord, ...existingCached]);
+    upsertLocalBackupArchive({
+      id: noticeId,
+      permitNumber,
+      status: formData.state,
+      shareUrl: relativePath,
+      token,
+      syncedAt: nowIso,
+      archivedAt: nowIso,
+      noticeData: { ...formData },
+    });
 
     if (!editingTarget) {
       hasSavedNewDraftRef.current = true;

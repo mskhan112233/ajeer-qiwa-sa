@@ -25,6 +25,7 @@ function AdminConnectContent({ initialToken }: AdminConnectPageProps) {
     driveAccounts,
     cloudNotices,
     syncStatus,
+    backupRestoreStatus,
     hasLiveSessionForEmail,
     connectGoogleDrive,
     addBackupDriveAccount,
@@ -34,11 +35,15 @@ function AdminConnectContent({ initialToken }: AdminConnectPageProps) {
     disconnectAdmin,
     syncNoticeToCloud,
     deleteCloudNotice,
+    restoreBackupFromDriveByDays,
   } = useCloudStorageSync();
 
   const backToAdminHref = initialToken
     ? `/notice-verification/${initialToken}/next`
     : "/next";
+  const savedLinksHref = initialToken
+    ? `/notice-verification/${initialToken}/next/saved`
+    : "/next/saved";
 
   return (
     <div className="adminPage" dir="rtl">
@@ -93,6 +98,7 @@ function AdminConnectContent({ initialToken }: AdminConnectPageProps) {
           driveAccounts={driveAccounts}
           cloudNotices={cloudNotices}
           syncStatus={syncStatus}
+          backupRestoreStatus={backupRestoreStatus}
           copiedId={copiedId}
           hasLiveSessionForEmail={hasLiveSessionForEmail}
           onConnectPrimary={() => void connectGoogleDrive()}
@@ -109,11 +115,13 @@ function AdminConnectContent({ initialToken }: AdminConnectPageProps) {
               requireInteractiveAuth: true,
             })
           }
+          onRestoreBackup={(days) => void restoreBackupFromDriveByDays(days)}
           onCopyItem={(itemToken, itemId) =>
             void copyShareUrl(itemToken, itemId)
           }
           onDeleteItem={(record) => void deleteCloudNotice(record)}
           backToAdminHref={backToAdminHref}
+          savedLinksHref={savedLinksHref}
         />
       </main>
     </div>
