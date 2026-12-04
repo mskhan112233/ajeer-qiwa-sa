@@ -18,7 +18,6 @@ import {
   GOOGLE_DRIVE_FILE_SCOPE,
 } from "@/data/firebaseConfig";
 
-const DRIVE_SESSIONS_STORAGE_KEY = "ajeer_drive_oauth_sessions_v2";
 const DRIVE_LINKER_APP_NAME = "ajeer-drive-linker";
 const DRIVE_TOKEN_TTL_MS = 55 * 60 * 1000;
 
@@ -29,7 +28,7 @@ interface StoredDriveSession {
   expiresAt: number;
 }
 
-type StoredDriveSessionMap = Record<string, StoredDriveSession>;
+const memoryDriveSessionMap = new Map<string, StoredDriveSession>();
 
 /**
  * Returns the singleton Firebase App instance without duplicating initialization on HMR.
@@ -76,64 +75,18 @@ function normalizeEmailKey(email: string): string {
   return email.trim().toLowerCase();
 }
 
-function readSessionMap(): StoredDriveSessionMap {
-  if (typeof window === "undefined") {
-    return {};
-  }
-
-  try {
-    const raw = window.localStorage.getItem(DRIVE_SESSIONS_STORAGE_KEY);
-    if (!raw) {
-      return {};
+function readActiveSessionMap(): Map<string, StoredDriveSession> {
+  const now = Date.now();
+  for (const [key, entry] of memoryDriveSessionMap.entries()) {
+    if (now >= entry.expiresAt) {
+      memoryDriveSessionMap.delete(key);
     }
-
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") {
-      return {};
-    }
-
-    const now = Date.now();
-    const cleaned: StoredDriveSessionMap = {};
-    for (const [key, entry] of Object.entries(parsed)) {
-      if (
-        entry &&
-        typeof entry === "object" &&
-        "accessToken" in entry &&
-        "expiresAt" in entry &&
-        typeof entry.accessToken === "string" &&
-        typeof entry.expiresAt === "number" &&
-        now < entry.expiresAt
-      ) {
-        cleaned[key.toLowerCase()] = {
-          accessToken: entry.accessToken,
-          expiresAt: entry.expiresAt,
-        };
-      }
-    }
-    return cleaned;
-  } catch {
-    return {};
   }
-}
-
-function writeSessionMap(map: StoredDriveSessionMap): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  try {
-    if (Object.keys(map).length === 0) {
-      window.localStorage.removeItem(DRIVE_SESSIONS_STORAGE_KEY);
-      return;
-    }
-    window.localStorage.setItem(DRIVE_SESSIONS_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore localStorage quota or privacy restrictions cleanly.
-  }
+  return memoryDriveSessionMap;
 }
 
 /**
- * Caches a Google Drive OAuth access token for a specific Gmail address.
+ * Stores a short-lived Google Drive OAuth access token in memory for the active session only.
  */
 export function saveDriveTokenSession(email: string, accessToken: string): void {
   const key = normalizeEmailKey(email);
@@ -141,52 +94,50 @@ export function saveDriveTokenSession(email: string, accessToken: string): void 
     return;
   }
 
-  const map = readSessionMap();
-  map[key] = {
+  memoryDriveSessionMap.set(key, {
     accessToken,
     expiresAt: Date.now() + DRIVE_TOKEN_TTL_MS,
-  };
-  writeSessionMap(map);
+  });
 }
 
 /**
- * Reads a non-expired Google Drive OAuth access token for the requested Gmail account.
+ * Reads a non-expired Google Drive OAuth access token from session memory.
  */
 export function loadDriveTokenSession(email?: string | null): string | null {
   if (!email) {
     return null;
   }
 
-  const map = readSessionMap();
-  return map[normalizeEmailKey(email)]?.accessToken ?? null;
+  return readActiveSessionMap().get(normalizeEmailKey(email))?.accessToken ?? null;
 }
 
 /**
- * Lists all active, non-expired Google Drive OAuth token sessions cached in this browser.
+ * Lists all active, non-expired Google Drive OAuth token sessions in memory.
  */
 export function listActiveDriveSessionEntries(): Array<{
   email: string;
   accessToken: string;
 }> {
-  const map = readSessionMap();
-  return Object.entries(map).map(([email, entry]) => ({
-    email,
-    accessToken: entry.accessToken,
-  }));
+  const entries: Array<{ email: string; accessToken: string }> = [];
+  for (const [email, entry] of readActiveSessionMap().entries()) {
+    entries.push({
+      email,
+      accessToken: entry.accessToken,
+    });
+  }
+  return entries;
 }
 
 /**
- * Clears cached Google Drive OAuth token(s) for a specific email or all accounts.
+ * Clears in-memory Google Drive OAuth token(s) for a specific email or all accounts.
  */
 export function clearDriveTokenSession(email?: string | null): void {
   if (!email) {
-    writeSessionMap({});
+    memoryDriveSessionMap.clear();
     return;
   }
 
-  const map = readSessionMap();
-  delete map[normalizeEmailKey(email)];
-  writeSessionMap(map);
+  memoryDriveSessionMap.delete(normalizeEmailKey(email));
 }
 
 function createDriveGoogleProvider(emailHint?: string): GoogleAuthProvider {

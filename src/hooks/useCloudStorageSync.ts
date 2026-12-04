@@ -26,6 +26,7 @@ import {
   loadLocalBackupArchive,
   loadPendingDeleteQueue,
   loadPendingSyncQueue,
+  purgeLegacyBrowserStorageOnce,
   removeCachedCloudNotice,
   removePendingDeleteRecord,
   removePendingSyncRecord,
@@ -672,6 +673,7 @@ export function useCloudStorageSync() {
   );
 
   useEffect(() => {
+    purgeLegacyBrowserStorageOnce();
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) {

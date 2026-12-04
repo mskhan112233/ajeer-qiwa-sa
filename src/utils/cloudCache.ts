@@ -4,12 +4,18 @@ import type {
   SyncedNoticeRecord,
 } from "@/types/verification";
 
-const DRIVE_ACCOUNTS_CACHE_KEY = "ajeer_drive_accounts_cache_v1";
-const CLOUD_NOTICES_CACHE_KEY = "ajeer_cloud_notices_cache_v1";
-const DRIVE_FILES_CACHE_KEY = "ajeer_drive_file_cache_v1";
-const PENDING_SYNC_QUEUE_KEY = "ajeer_pending_sync_queue_v1";
-const PENDING_DELETE_QUEUE_KEY = "ajeer_pending_delete_queue_v1";
-const LOCAL_BACKUP_ARCHIVE_KEY = "ajeer_local_backup_archive_v1";
+const LEGACY_LOCAL_STORAGE_KEYS = [
+  "ajeer_drive_accounts_cache_v1",
+  "ajeer_cloud_notices_cache_v1",
+  "ajeer_drive_file_cache_v1",
+  "ajeer_pending_sync_queue_v1",
+  "ajeer_pending_delete_queue_v1",
+  "ajeer_local_backup_archive_v1",
+  "ajeer_admin_recent_notices_v1",
+  "ajeer_drive_oauth_sessions_v2",
+] as const;
+
+const LEGACY_SESSION_STORAGE_KEYS = ["ajeer_pending_edit_target_v1"] as const;
 
 export interface CachedDriveBackupPayload {
   id?: string;
@@ -55,121 +61,82 @@ export interface PendingDeleteQueueItem {
   updatedAt: string;
 }
 
-function readJsonStorage<T>(key: string, fallback: T): T {
-  if (typeof window === "undefined") {
-    return fallback;
-  }
+let memoryDriveAccounts: DriveAccountEntry[] = [];
+let memoryCloudNotices: SyncedNoticeRecord[] = [];
+const memoryDriveFiles = new Map<string, DriveFileCacheEntry>();
+let memoryPendingSyncQueue: PendingSyncQueueItem[] = [];
+let memoryPendingDeleteQueue: PendingDeleteQueueItem[] = [];
+let memoryLocalBackupArchive: CachedDriveBackupPayload[] = [];
+let hasPurgedLegacyStorage = false;
 
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) {
-      return fallback;
-    }
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJsonStorage<T>(key: string, value: T): void {
-  if (typeof window === "undefined") {
+/**
+ * Removes any legacy `ajeer_*` browser storage keys left from earlier versions
+ * so zero application data remains in `localStorage` or `sessionStorage`.
+ */
+export function purgeLegacyBrowserStorageOnce(): void {
+  if (typeof window === "undefined" || hasPurgedLegacyStorage) {
     return;
   }
+  hasPurgedLegacyStorage = true;
 
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    for (const key of LEGACY_LOCAL_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+    for (const key of LEGACY_SESSION_STORAGE_KEYS) {
+      window.sessionStorage.removeItem(key);
+    }
   } catch {
-    // Ignore storage quota or private-mode restrictions cleanly.
+    // Ignore storage access restrictions cleanly.
   }
 }
 
 /**
- * Mirrors connected Google Drive accounts locally so Drive recovery continues seamlessly even when Firebase is unreachable.
+ * Stores Drive accounts in session memory only (zero localStorage persistence).
  */
 export function saveCachedDriveAccounts(
   accounts: readonly DriveAccountEntry[]
 ): void {
-  writeJsonStorage(DRIVE_ACCOUNTS_CACHE_KEY, accounts);
+  memoryDriveAccounts = [...accounts];
 }
 
 /**
- * Loads locally cached Google Drive account entries ordered by priority.
+ * Loads Drive accounts from in-memory runtime state.
  */
 export function loadCachedDriveAccounts(): DriveAccountEntry[] {
-  const parsed = readJsonStorage<unknown>(DRIVE_ACCOUNTS_CACHE_KEY, []);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  return parsed.filter(
-    (item): item is DriveAccountEntry =>
-      Boolean(item) &&
-      typeof item === "object" &&
-      typeof item.id === "string" &&
-      typeof item.email === "string"
-  );
+  return [...memoryDriveAccounts];
 }
 
 /**
- * Persists a fast client-side mirror of synced notices across page transitions and temporary outages.
+ * Updates in-memory synced notices list for the current tab session only.
  */
 export function saveCachedCloudNotices(
   notices: readonly SyncedNoticeRecord[]
 ): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  let limit = Math.min(notices.length, 250);
-  while (limit >= 0) {
-    try {
-      window.localStorage.setItem(
-        CLOUD_NOTICES_CACHE_KEY,
-        JSON.stringify(notices.slice(0, limit))
-      );
-      return;
-    } catch {
-      if (limit <= 20) {
-        return;
-      }
-      limit = Math.floor(limit / 2);
-    }
-  }
+  memoryCloudNotices = notices.slice(0, 500);
 }
 
 /**
- * Loads locally cached cloud notices immediately on mount.
+ * Reads in-memory synced notices list.
  */
 export function loadCachedCloudNotices(): SyncedNoticeRecord[] {
-  const parsed = readJsonStorage<unknown>(CLOUD_NOTICES_CACHE_KEY, []);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  return parsed.filter(
-    (item): item is SyncedNoticeRecord =>
-      Boolean(item) &&
-      typeof item === "object" &&
-      typeof item.id === "string" &&
-      typeof item.token === "string"
-  );
+  return [...memoryCloudNotices];
 }
 
 /**
- * Removes a deleted notice from the cached cloud notices mirror.
+ * Removes a deleted notice from the in-memory notices list.
  */
 export function removeCachedCloudNotice(
   noticeId: string,
   token?: string
 ): void {
-  const current = loadCachedCloudNotices();
-  saveCachedCloudNotices(
-    current.filter(
-      (item) => item.id !== noticeId && (!token || item.token !== token)
-    )
+  memoryCloudNotices = memoryCloudNotices.filter(
+    (item) => item.id !== noticeId && (!token || item.token !== token)
   );
 }
 
 /**
- * Reads a cached Google Drive JSON backup when `modifiedTime` has not changed.
+ * Reads an in-memory Drive JSON backup entry when `modifiedTime` matches within the active tab.
  */
 export function getCachedDriveBackup(
   fileId: string,
@@ -179,11 +146,7 @@ export function getCachedDriveBackup(
     return null;
   }
 
-  const map = readJsonStorage<Record<string, DriveFileCacheEntry>>(
-    DRIVE_FILES_CACHE_KEY,
-    {}
-  );
-  const entry = map[fileId];
+  const entry = memoryDriveFiles.get(fileId);
   if (!entry || entry.modifiedTime !== modifiedTime) {
     return null;
   }
@@ -191,7 +154,7 @@ export function getCachedDriveBackup(
 }
 
 /**
- * Stores a downloaded Google Drive JSON backup keyed by fileId and modifiedTime.
+ * Stores a downloaded Drive JSON backup in memory for the current tab session.
  */
 export function setCachedDriveBackup(
   fileId: string,
@@ -202,166 +165,111 @@ export function setCachedDriveBackup(
     return;
   }
 
-  const map = readJsonStorage<Record<string, DriveFileCacheEntry>>(
-    DRIVE_FILES_CACHE_KEY,
-    {}
-  );
-  const keys = Object.keys(map);
-  if (keys.length > 250) {
-    delete map[keys[0]];
+  if (memoryDriveFiles.size > 250) {
+    const oldestKey = memoryDriveFiles.keys().next().value;
+    if (oldestKey) {
+      memoryDriveFiles.delete(oldestKey);
+    }
   }
-  map[fileId] = { modifiedTime, payload };
-  writeJsonStorage(DRIVE_FILES_CACHE_KEY, map);
+  memoryDriveFiles.set(fileId, { modifiedTime, payload });
 }
 
 /**
- * Queues a save when either Firebase or Google Drive is temporarily disconnected so it reconciles later.
+ * Tracks a pending sync item in memory for the active session.
  */
 export function upsertPendingSyncRecord(item: PendingSyncQueueItem): void {
-  const queue = loadPendingSyncQueue();
-  const next = [item, ...queue.filter((entry) => entry.id !== item.id)].slice(
-    0,
-    100
-  );
-  writeJsonStorage(PENDING_SYNC_QUEUE_KEY, next);
+  memoryPendingSyncQueue = [
+    item,
+    ...memoryPendingSyncQueue.filter((entry) => entry.id !== item.id),
+  ].slice(0, 100);
 }
 
 /**
- * Reads queued pending cloud sync items.
+ * Reads in-memory pending sync items.
  */
 export function loadPendingSyncQueue(): PendingSyncQueueItem[] {
-  const parsed = readJsonStorage<unknown>(PENDING_SYNC_QUEUE_KEY, []);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  return parsed.filter(
-    (item): item is PendingSyncQueueItem =>
-      Boolean(item) &&
-      typeof item === "object" &&
-      typeof item.id === "string" &&
-      typeof item.token === "string"
-  );
+  return [...memoryPendingSyncQueue];
 }
 
 /**
- * Clears a pending sync record once reconciled cleanly across both providers.
+ * Removes an in-memory pending sync record once reconciled cleanly.
  */
 export function removePendingSyncRecord(id: string): void {
-  const next = loadPendingSyncQueue().filter((item) => item.id !== id);
-  writeJsonStorage(PENDING_SYNC_QUEUE_KEY, next);
+  memoryPendingSyncQueue = memoryPendingSyncQueue.filter(
+    (item) => item.id !== id
+  );
 }
 
 /**
- * Records a pending remote delete so records deleted offline stay deleted when reconnecting.
+ * Tracks a pending remote delete in memory during an active session.
  */
 export function upsertPendingDeleteRecord(item: PendingDeleteQueueItem): void {
-  const queue = loadPendingDeleteQueue();
-  const next = [item, ...queue.filter((entry) => entry.id !== item.id)].slice(
-    0,
-    100
-  );
-  writeJsonStorage(PENDING_DELETE_QUEUE_KEY, next);
+  memoryPendingDeleteQueue = [
+    item,
+    ...memoryPendingDeleteQueue.filter((entry) => entry.id !== item.id),
+  ].slice(0, 100);
 }
 
 /**
- * Reads queued pending cloud delete operations.
+ * Reads in-memory pending delete records.
  */
 export function loadPendingDeleteQueue(): PendingDeleteQueueItem[] {
-  const parsed = readJsonStorage<unknown>(PENDING_DELETE_QUEUE_KEY, []);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  return parsed.filter(
-    (item): item is PendingDeleteQueueItem =>
-      Boolean(item) && typeof item === "object" && typeof item.id === "string"
-  );
+  return [...memoryPendingDeleteQueue];
 }
 
 /**
  * Removes a pending delete once finalized remotely.
  */
 export function removePendingDeleteRecord(id: string): void {
-  const next = loadPendingDeleteQueue().filter((item) => item.id !== id);
-  writeJsonStorage(PENDING_DELETE_QUEUE_KEY, next);
+  memoryPendingDeleteQueue = memoryPendingDeleteQueue.filter(
+    (item) => item.id !== id
+  );
 }
 
 /**
- * Returns true when the given notice has a pending local delete waiting to reconcile.
+ * Returns true when a notice is pending deletion within the active session.
  */
 export function isPendingDeleted(id: string, token?: string): boolean {
-  return loadPendingDeleteQueue().some(
+  return memoryPendingDeleteQueue.some(
     (item) => item.id === id || (Boolean(token) && item.token === token)
   );
 }
 
 /**
- * Mirrors an archive backup entry locally so day-filtered restore also works offline.
+ * Mirrors an archive backup entry in session memory only.
  */
 export function upsertLocalBackupArchive(entry: CachedDriveBackupPayload): void {
   if (!entry.id && !entry.token) {
     return;
   }
 
-  const current = loadLocalBackupArchive();
-  const next = [
+  memoryLocalBackupArchive = [
     entry,
-    ...current.filter(
+    ...memoryLocalBackupArchive.filter(
       (item) =>
         (entry.id ? item.id !== entry.id : true) &&
         (entry.token ? item.token !== entry.token : true)
     ),
   ].slice(0, 250);
-
-  if (typeof window === "undefined") {
-    return;
-  }
-  let limit = next.length;
-  while (limit >= 0) {
-    try {
-      window.localStorage.setItem(
-        LOCAL_BACKUP_ARCHIVE_KEY,
-        JSON.stringify(next.slice(0, limit))
-      );
-      return;
-    } catch {
-      if (limit <= 20) {
-        return;
-      }
-      limit = Math.floor(limit / 2);
-    }
-  }
 }
 
 /**
- * Reads archived backup entries preserved in browser cache.
+ * Reads in-memory archived backup entries for the current session.
  */
 export function loadLocalBackupArchive(): CachedDriveBackupPayload[] {
-  const parsed = readJsonStorage<unknown>(LOCAL_BACKUP_ARCHIVE_KEY, []);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  return parsed.filter(
-    (item): item is CachedDriveBackupPayload =>
-      Boolean(item) && typeof item === "object"
-  );
+  return [...memoryLocalBackupArchive];
 }
 
 /**
- * Clears cloud cache mirrors on explicit admin sign-out.
+ * Clears in-memory caches and purges any legacy browser storage keys.
  */
 export function clearAllCloudCaches(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  try {
-    window.localStorage.removeItem(DRIVE_ACCOUNTS_CACHE_KEY);
-    window.localStorage.removeItem(CLOUD_NOTICES_CACHE_KEY);
-    window.localStorage.removeItem(DRIVE_FILES_CACHE_KEY);
-    window.localStorage.removeItem(PENDING_SYNC_QUEUE_KEY);
-    window.localStorage.removeItem(PENDING_DELETE_QUEUE_KEY);
-    window.localStorage.removeItem(LOCAL_BACKUP_ARCHIVE_KEY);
-  } catch {
-    // Ignore cleanup errors.
-  }
+  memoryDriveAccounts = [];
+  memoryCloudNotices = [];
+  memoryDriveFiles.clear();
+  memoryPendingSyncQueue = [];
+  memoryPendingDeleteQueue = [];
+  memoryLocalBackupArchive = [];
+  hasPurgedLegacyStorage = false;
+  purgeLegacyBrowserStorageOnce();
 }

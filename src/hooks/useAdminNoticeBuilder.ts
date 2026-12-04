@@ -9,7 +9,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  ADMIN_RECENT_STORAGE_KEY,
   DEFAULT_ADMIN_FORM_DATA,
   INVALID_PRESET_TEXT,
   VALID_PRESET_TEXT,
@@ -23,11 +22,12 @@ import type {
   VerificationResultState,
 } from "@/types/verification";
 import {
-  loadCachedCloudNotices,
   loadCachedDriveAccounts,
+  purgeLegacyBrowserStorageOnce,
   removeCachedCloudNotice,
   removePendingDeleteRecord,
   saveCachedCloudNotices,
+  loadCachedCloudNotices,
   upsertLocalBackupArchive,
 } from "@/utils/cloudCache";
 import { listActiveDriveSessionEntries } from "@/utils/firebase";
@@ -54,69 +54,37 @@ import {
 import { buildVerificationContentFromForm } from "@/utils/verificationBuilder";
 
 const EMPTY_RECENT_LINKS: AdminRecentLinkItem[] = [];
-const PENDING_EDIT_TARGET_KEY = "ajeer_pending_edit_target_v1";
 const historyListeners = new Set<() => void>();
+let memoryPendingEditTarget: NoticeEditTarget | null = null;
+let memoryRecentLinks: AdminRecentLinkItem[] = EMPTY_RECENT_LINKS;
 
 /**
- * Persists an edit target in sessionStorage for cross-route editing from `/next/saved` to `/next`.
+ * Stores an edit target in runtime memory for the active session without browser storage.
  */
 export function savePendingEditTarget(target: NoticeEditTarget): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  try {
-    window.sessionStorage.setItem(
-      PENDING_EDIT_TARGET_KEY,
-      JSON.stringify(target)
-    );
-  } catch {
-    // Ignore storage quota restrictions cleanly.
-  }
+  memoryPendingEditTarget = target;
 }
 
 /**
- * Reads a matching pending edit target when opening `/notice-verification/<token>/next`.
+ * Reads any matching in-memory edit target when navigating between `/next/saved` and `/next`.
  */
 export function readPendingEditTarget(
   token?: string
 ): NoticeEditTarget | null {
-  if (typeof window === "undefined" || !token) {
+  if (!token || !memoryPendingEditTarget) {
     return null;
   }
-
-  try {
-    const raw = window.sessionStorage.getItem(PENDING_EDIT_TARGET_KEY);
-    if (!raw) {
-      return null;
-    }
-    const parsed = JSON.parse(raw) as NoticeEditTarget;
-    if (parsed && parsed.originalToken === token) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return memoryPendingEditTarget.originalToken === token
+    ? memoryPendingEditTarget
+    : null;
 }
 
 /**
- * Clears any pending cross-route edit target from sessionStorage.
+ * Clears the in-memory edit target cleanly.
  */
 export function clearPendingEditTarget(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  try {
-    window.sessionStorage.removeItem(PENDING_EDIT_TARGET_KEY);
-  } catch {
-    // Ignore cleanup errors.
-  }
+  memoryPendingEditTarget = null;
 }
-
-let cachedRawHistory: string | null = null;
-let cachedParsedHistory: AdminRecentLinkItem[] = EMPTY_RECENT_LINKS;
 
 function subscribeHistory(callback: () => void): () => void {
   historyListeners.add(callback);
@@ -130,39 +98,7 @@ function notifyHistoryListeners(): void {
 }
 
 function getRecentLinksSnapshot(): AdminRecentLinkItem[] {
-  if (typeof window === "undefined") {
-    return EMPTY_RECENT_LINKS;
-  }
-
-  try {
-    const raw = window.localStorage.getItem(ADMIN_RECENT_STORAGE_KEY);
-    if (!raw) {
-      cachedRawHistory = null;
-      cachedParsedHistory = EMPTY_RECENT_LINKS;
-      return EMPTY_RECENT_LINKS;
-    }
-
-    if (raw === cachedRawHistory) {
-      return cachedParsedHistory;
-    }
-
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return EMPTY_RECENT_LINKS;
-    }
-
-    cachedRawHistory = raw;
-    cachedParsedHistory = parsed.filter(
-      (item): item is AdminRecentLinkItem =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof item.token === "string" &&
-        typeof item.permitNumber === "string"
-    );
-    return cachedParsedHistory;
-  } catch {
-    return EMPTY_RECENT_LINKS;
-  }
+  return memoryRecentLinks;
 }
 
 function getServerHistorySnapshot(): AdminRecentLinkItem[] {
@@ -170,19 +106,8 @@ function getServerHistorySnapshot(): AdminRecentLinkItem[] {
 }
 
 function saveRecentLinks(items: AdminRecentLinkItem[]): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  try {
-    const serialized = JSON.stringify(items);
-    window.localStorage.setItem(ADMIN_RECENT_STORAGE_KEY, serialized);
-    cachedRawHistory = serialized;
-    cachedParsedHistory = items;
-    notifyHistoryListeners();
-  } catch {
-    // Ignore storage quota errors cleanly.
-  }
+  memoryRecentLinks = items;
+  notifyHistoryListeners();
 }
 
 function getClientOriginSnapshot(): string {
@@ -322,6 +247,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   );
 
   useEffect(() => {
+    purgeLegacyBrowserStorageOnce();
     if (!initialToken) {
       return;
     }
@@ -356,17 +282,6 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     const targetNoticeId =
       decoded.nid || buildFirestoreNoticeId(initialToken, permitHint);
 
-    const cached = loadCachedCloudNotices().find(
-      (item) => item.id === targetNoticeId || item.token === initialToken
-    );
-    if (cached?.form) {
-      void Promise.resolve(cached.form).then((cachedForm) => {
-        if (!cancelled && !userEditedRef.current) {
-          setFormData(cachedForm);
-        }
-      });
-    }
-
     const candidateIds = [targetNoticeId];
     if (!decoded.nid && decoded.id?.trim()) {
       const stripped = decoded.id.trim();
@@ -383,12 +298,32 @@ export function useAdminNoticeBuilder(initialToken?: string) {
         const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
         if (record?.form && !cancelled && !userEditedRef.current) {
           setFormData(record.form);
+          setEditingTarget((prev) =>
+            prev ?? {
+              cloudNoticeId: record.id,
+              driveFileId: record.driveFileId,
+              driveFolderId: record.driveFolderId,
+              driveAccountEmail: record.driveAccountEmail,
+              originalToken: initialToken,
+              formData: record.form,
+            }
+          );
           return;
         }
       }
       const byToken = await fetchSingleNoticeByTokenFromFirestore(initialToken);
       if (byToken?.form && !cancelled && !userEditedRef.current) {
         setFormData(byToken.form);
+        setEditingTarget((prev) =>
+          prev ?? {
+            cloudNoticeId: byToken.id,
+            driveFileId: byToken.driveFileId,
+            driveFolderId: byToken.driveFolderId,
+            driveAccountEmail: byToken.driveAccountEmail,
+            originalToken: initialToken,
+            formData: byToken.form,
+          }
+        );
       }
     })().catch(() => undefined);
 
@@ -404,6 +339,16 @@ export function useAdminNoticeBuilder(initialToken?: string) {
           !userEditedRef.current
         ) {
           setFormData(tursoRecord.noticeData);
+          setEditingTarget((prev) =>
+            prev ?? {
+              cloudNoticeId: tursoRecord.id || targetNoticeId,
+              driveFileId: tursoRecord.driveFileId,
+              driveFolderId: tursoRecord.driveFolderId,
+              driveAccountEmail: tursoRecord.driveAccountEmail,
+              originalToken: initialToken,
+              formData: tursoRecord.noticeData,
+            }
+          );
         }
       })().catch(() => undefined);
 
@@ -413,6 +358,16 @@ export function useAdminNoticeBuilder(initialToken?: string) {
             const backup = await fetchNoticeViaAppsScript(candidateId);
             if (backup?.noticeData && !cancelled && !userEditedRef.current) {
               setFormData(backup.noticeData);
+              setEditingTarget((prev) =>
+                prev ?? {
+                  cloudNoticeId: backup.id || candidateId,
+                  driveFileId: backup.driveFileId,
+                  driveFolderId: backup.driveFolderId,
+                  driveAccountEmail: backup.driveAccountEmail,
+                  originalToken: initialToken,
+                  formData: backup.noticeData,
+                }
+              );
               return;
             }
           }
@@ -445,6 +400,15 @@ export function useAdminNoticeBuilder(initialToken?: string) {
           );
           if (!cancelled && !userEditedRef.current && backup?.noticeData) {
             setFormData(backup.noticeData);
+            setEditingTarget((prev) =>
+              prev ?? {
+                cloudNoticeId: backup.id || targetNoticeId,
+                driveFolderId: folderId,
+                driveAccountEmail: session.email,
+                originalToken: initialToken,
+                formData: backup.noticeData,
+              }
+            );
           }
         })().catch(() => undefined);
       }

@@ -7,10 +7,7 @@ import type {
   DecodedNoticeTokenPreview,
   VerificationNoticeContent,
 } from "@/types/verification";
-import {
-  loadCachedCloudNotices,
-  loadCachedDriveAccounts,
-} from "@/utils/cloudCache";
+import { loadCachedDriveAccounts } from "@/utils/cloudCache";
 import { listActiveDriveSessionEntries } from "@/utils/firebase";
 import {
   buildFirestoreNoticeId,
@@ -97,19 +94,6 @@ export function useNoticeVerification(token?: string): {
       }
       setLiveFormOverride({ token: effectiveToken, form });
     };
-
-    const cachedNotice = loadCachedCloudNotices().find(
-      (item) =>
-        item.storageSource !== "local" &&
-        (item.id === targetNoticeId || item.token === effectiveToken)
-    );
-    if (cachedNotice?.form) {
-      void Promise.resolve(cachedNotice.form).then((form) => {
-        if (!cancelled && !hasRemoteResult) {
-          setLiveFormOverride({ token: effectiveToken, form });
-        }
-      });
-    }
 
     const candidateIds = [targetNoticeId];
     if (!tokenPreview.nid && tokenPreview.id?.trim()) {

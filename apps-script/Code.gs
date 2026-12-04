@@ -335,17 +335,26 @@ function getOrCreateBackupFolder_(rootFolder) {
 function upsertJsonFileInFolder_(folder, fileName, jsonObject) {
   const content = JSON.stringify(jsonObject, null, 2);
   const files = folder.getFilesByName(fileName);
-  let targetFile = null;
+  const matches = [];
   while (files.hasNext()) {
     const candidate = files.next();
     if (!candidate.isTrashed()) {
-      targetFile = candidate;
-      break;
+      matches.push(candidate);
     }
   }
 
-  if (targetFile) {
+  let targetFile = null;
+  if (matches.length > 0) {
+    matches.sort(function (a, b) {
+      return b.getLastUpdated().getTime() - a.getLastUpdated().getTime();
+    });
+    targetFile = matches[0];
     targetFile.setContent(content);
+    for (var i = 1; i < matches.length; i += 1) {
+      try {
+        matches[i].setTrashed(true);
+      } catch (err) {}
+    }
   } else {
     targetFile = folder.createFile(fileName, content, "application/json");
   }
@@ -810,6 +819,53 @@ function doPost(e) {
       return jsonOutput_({
         ok: true,
         restored: restored,
+      });
+    }
+
+    if (action === "dedupe") {
+      const iter = rootFolder.getFilesByType("application/json");
+      const byName = {};
+      while (iter.hasNext()) {
+        const file = iter.next();
+        if (file.isTrashed()) {
+          continue;
+        }
+        const name = file.getName();
+        if (name.indexOf("ajeer-") !== 0) {
+          continue;
+        }
+        if (!byName[name]) {
+          byName[name] = [];
+        }
+        byName[name].push(file);
+      }
+
+      var trashedCount = 0;
+      var uniqueCount = 0;
+      for (var fileKey in byName) {
+        if (!Object.prototype.hasOwnProperty.call(byName, fileKey)) {
+          continue;
+        }
+        uniqueCount += 1;
+        const group = byName[fileKey];
+        if (group.length <= 1) {
+          continue;
+        }
+        group.sort(function (a, b) {
+          return b.getLastUpdated().getTime() - a.getLastUpdated().getTime();
+        });
+        for (var d = 1; d < group.length; d += 1) {
+          try {
+            group[d].setTrashed(true);
+            trashedCount += 1;
+          } catch (err) {}
+        }
+      }
+
+      return jsonOutput_({
+        ok: true,
+        uniqueCount: uniqueCount,
+        trashedCount: trashedCount,
       });
     }
 
