@@ -5,6 +5,7 @@ const ROOT_FOLDER_NAME = "ajeer-qiwa-sa";
 const BACKUP_FOLDER_NAME = "backup";
 const PROP_ROOT_FOLDER_ID = "AJEER_ROOT_FOLDER_ID";
 const PROP_BACKUP_FOLDER_ID = "AJEER_BACKUP_FOLDER_ID";
+const PROP_QUOTA_CACHE = "AJEER_QUOTA_CACHE_JSON";
 const PROP_TURSO_HTTP_URL = "TURSO_HTTP_URL";
 const PROP_TURSO_AUTH_TOKEN = "TURSO_AUTH_TOKEN";
 
@@ -332,31 +333,46 @@ function getOrCreateBackupFolder_(rootFolder) {
   return created;
 }
 
-function upsertJsonFileInFolder_(folder, fileName, jsonObject) {
+function upsertJsonFileInFolder_(folder, fileName, jsonObject, existingFileId) {
   const content = JSON.stringify(jsonObject, null, 2);
-  const files = folder.getFilesByName(fileName);
-  const matches = [];
-  while (files.hasNext()) {
-    const candidate = files.next();
-    if (!candidate.isTrashed()) {
-      matches.push(candidate);
+  let targetFile = null;
+
+  if (existingFileId) {
+    try {
+      const candidateById = DriveApp.getFileById(String(existingFileId));
+      if (candidateById && !candidateById.isTrashed()) {
+        candidateById.setContent(content);
+        targetFile = candidateById;
+      }
+    } catch (err) {
+      targetFile = null;
     }
   }
 
-  let targetFile = null;
-  if (matches.length > 0) {
-    matches.sort(function (a, b) {
-      return b.getLastUpdated().getTime() - a.getLastUpdated().getTime();
-    });
-    targetFile = matches[0];
-    targetFile.setContent(content);
-    for (var i = 1; i < matches.length; i += 1) {
-      try {
-        matches[i].setTrashed(true);
-      } catch (err) {}
+  if (!targetFile) {
+    const files = folder.getFilesByName(fileName);
+    const matches = [];
+    while (files.hasNext()) {
+      const candidate = files.next();
+      if (!candidate.isTrashed()) {
+        matches.push(candidate);
+      }
     }
-  } else {
-    targetFile = folder.createFile(fileName, content, "application/json");
+
+    if (matches.length > 0) {
+      matches.sort(function (a, b) {
+        return b.getLastUpdated().getTime() - a.getLastUpdated().getTime();
+      });
+      targetFile = matches[0];
+      targetFile.setContent(content);
+      for (var i = 1; i < matches.length; i += 1) {
+        try {
+          matches[i].setTrashed(true);
+        } catch (err) {}
+      }
+    } else {
+      targetFile = folder.createFile(fileName, content, "application/json");
+    }
   }
 
   const fileId = targetFile.getId();
@@ -377,14 +393,41 @@ function readJsonFile_(file) {
   }
 }
 
-function getDriveQuotaInfo_() {
+function getDriveQuotaInfo_(forceRefresh) {
+  const props = PropertiesService.getScriptProperties();
+  if (!forceRefresh) {
+    try {
+      const cachedRaw = props.getProperty(PROP_QUOTA_CACHE);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (cached && cached.cachedAt && Date.now() - Number(cached.cachedAt) < 10 * 60 * 1000) {
+          return {
+            storageLimitBytes: Number(cached.storageLimitBytes) || 0,
+            storageUsageBytes: Number(cached.storageUsageBytes) || 0,
+          };
+        }
+      }
+    } catch (err) {}
+  }
+
   try {
     const limit = Number(DriveApp.getStorageLimit()) || 0;
     const usage = Number(DriveApp.getStorageUsed()) || 0;
-    return {
+    const quota = {
       storageLimitBytes: limit > 0 ? limit : 0,
       storageUsageBytes: usage > 0 ? usage : 0,
     };
+    try {
+      props.setProperty(
+        PROP_QUOTA_CACHE,
+        JSON.stringify({
+          storageLimitBytes: quota.storageLimitBytes,
+          storageUsageBytes: quota.storageUsageBytes,
+          cachedAt: Date.now(),
+        })
+      );
+    } catch (err) {}
+    return quota;
   } catch (err) {
     return {
       storageLimitBytes: 0,
@@ -541,7 +584,7 @@ function doPost(e) {
     const rootFolderUrl = "https://drive.google.com/drive/folders/" + rootFolderId;
 
     if (action === "status") {
-      const quota = getDriveQuotaInfo_();
+      const quota = getDriveQuotaInfo_(true);
       return jsonOutput_({
         ok: true,
         email: adminEmail,
@@ -585,7 +628,8 @@ function doPost(e) {
       const uploaded = upsertJsonFileInFolder_(
         rootFolder,
         "ajeer-" + noticeId + ".json",
-        activePayload
+        activePayload,
+        body.driveFileId
       );
 
       const backupFolder = getOrCreateBackupFolder_(rootFolder);
@@ -611,7 +655,7 @@ function doPost(e) {
         updatedAt: nowIso,
       });
 
-      const quota = getDriveQuotaInfo_();
+      const quota = getDriveQuotaInfo_(false);
       return jsonOutput_({
         ok: true,
         fileId: uploaded.fileId,

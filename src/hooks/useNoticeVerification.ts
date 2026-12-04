@@ -70,6 +70,14 @@ export function useNoticeVerification(token?: string): {
     let cancelled = false;
     let hasRemoteResult = false;
     let latestRemoteTimestamp = "";
+    let driveFallbackTimer: number | null = null;
+
+    const clearDriveFallbackTimer = () => {
+      if (driveFallbackTimer !== null && typeof window !== "undefined") {
+        window.clearTimeout(driveFallbackTimer);
+        driveFallbackTimer = null;
+      }
+    };
 
     const applyRemoteForm = (
       form: AdminNoticeFormData | null | undefined,
@@ -89,6 +97,7 @@ export function useNoticeVerification(token?: string): {
       }
 
       hasRemoteResult = true;
+      clearDriveFallbackTimer();
       if (recordTimestamp > latestRemoteTimestamp) {
         latestRemoteTimestamp = recordTimestamp;
       }
@@ -141,19 +150,24 @@ export function useNoticeVerification(token?: string): {
         }
       })().catch(() => undefined);
 
-      if (targetNoticeId.length >= 16) {
-        void (async () => {
-          for (const candidateId of candidateIds) {
-            const backup = await fetchNoticeViaAppsScript(candidateId);
-            if (backup?.noticeData) {
-              applyRemoteForm(
-                backup.noticeData,
-                backup.updatedAt || backup.syncedAt || ""
-              );
-              return;
-            }
+      if (targetNoticeId.length >= 16 && typeof window !== "undefined") {
+        driveFallbackTimer = window.setTimeout(() => {
+          if (cancelled || hasRemoteResult) {
+            return;
           }
-        })().catch(() => undefined);
+          void (async () => {
+            for (const candidateId of candidateIds) {
+              const backup = await fetchNoticeViaAppsScript(candidateId);
+              if (backup?.noticeData) {
+                applyRemoteForm(
+                  backup.noticeData,
+                  backup.updatedAt || backup.syncedAt || ""
+                );
+                return;
+              }
+            }
+          })().catch(() => undefined);
+        }, 650);
       }
     }
 
@@ -192,6 +206,7 @@ export function useNoticeVerification(token?: string): {
 
     return () => {
       cancelled = true;
+      clearDriveFallbackTimer();
     };
   }, [
     effectiveToken,

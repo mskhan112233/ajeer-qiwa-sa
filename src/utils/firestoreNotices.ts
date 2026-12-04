@@ -11,6 +11,7 @@ import {
   type QueryDocumentSnapshot,
   setDoc,
   startAfter,
+  updateDoc,
   where,
 } from "firebase/firestore";
 import {
@@ -348,6 +349,7 @@ export async function deleteDriveAccountFromFirestore(
 
 export interface SaveNoticeFirestoreInput {
   existingNoticeId?: string;
+  knownCreatedAt?: string;
   formData: AdminNoticeFormData;
   token: string;
   shareUrl: string;
@@ -377,14 +379,19 @@ export async function saveNoticeToFirestore(
     64
   );
   const docRef = doc(db, FIRESTORE_COLLECTION_NOTICES, noticeId);
-  const existingSnap = await getDoc(docRef);
   const nowIso = new Date().toISOString();
 
-  const existingData = existingSnap.exists() ? existingSnap.data() : null;
+  let existingData: DocumentData | null = null;
+  if (!input.knownCreatedAt) {
+    const existingSnap = await getDoc(docRef);
+    existingData = existingSnap.exists() ? existingSnap.data() : null;
+  }
+
   const createdAt = existingData
     ? normalizeTimestampString(existingData.createdAt)
-    : nowIso;
-  const createdAtForWrite: unknown = existingData?.createdAt ?? nowIso;
+    : input.knownCreatedAt || nowIso;
+  const createdAtForWrite: unknown =
+    existingData?.createdAt ?? input.knownCreatedAt ?? nowIso;
 
   const payload: Omit<FirestoreNoticePayload, "createdAt"> & {
     createdAt: unknown;
@@ -467,6 +474,49 @@ export async function saveNoticeToFirestore(
     createdAt,
     updatedAt: nowIso,
   };
+}
+
+/**
+ * Updates only Drive metadata on an existing notice document in one write (zero extra read).
+ */
+export async function patchNoticeDriveMetadataInFirestore(
+  noticeId: string,
+  meta: {
+    driveFileId?: string;
+    driveFolderId?: string;
+    driveFileUrl?: string;
+    driveFileName?: string;
+    driveAccountEmail?: string;
+    syncedAt?: string;
+  }
+): Promise<void> {
+  if (!noticeId) {
+    return;
+  }
+  const patch: Record<string, string> = {
+    updatedAt: new Date().toISOString(),
+  };
+  if (meta.driveFileId) {
+    patch.driveFileId = clampString(meta.driveFileId, 256);
+  }
+  if (meta.driveFolderId) {
+    patch.driveFolderId = clampString(meta.driveFolderId, 256);
+  }
+  if (meta.driveFileUrl) {
+    patch.driveFileUrl = clampString(meta.driveFileUrl, 512);
+  }
+  if (meta.driveFileName) {
+    patch.driveFileName = clampString(meta.driveFileName, 256);
+  }
+  if (meta.driveAccountEmail) {
+    patch.driveAccountEmail = clampString(meta.driveAccountEmail, 254);
+  }
+  if (meta.syncedAt) {
+    patch.syncedAt = clampString(meta.syncedAt, 64);
+  }
+
+  const db = getFirebaseFirestore();
+  await updateDoc(doc(db, FIRESTORE_COLLECTION_NOTICES, noticeId), patch);
 }
 
 function mapFirestoreDocToSyncedNotice(

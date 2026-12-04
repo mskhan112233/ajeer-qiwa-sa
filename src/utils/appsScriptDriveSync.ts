@@ -226,6 +226,7 @@ export async function saveNoticeViaAppsScript(
     formData: AdminNoticeFormData;
     token: string;
     shareUrl: string;
+    driveFileId?: string;
   }
 ): Promise<AppsScriptSaveResponse | null> {
   const res = await callAppsScriptAdmin<Partial<AppsScriptSaveResponse>>(
@@ -236,6 +237,7 @@ export async function saveNoticeViaAppsScript(
       formData: params.formData,
       token: params.token,
       shareUrl: params.shareUrl,
+      ...(params.driveFileId ? { driveFileId: params.driveFileId } : {}),
     }
   );
   if (!res?.fileId || !res.folderId) {

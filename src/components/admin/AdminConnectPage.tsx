@@ -36,7 +36,7 @@ function AdminConnectContent({ initialToken }: AdminConnectPageProps) {
     syncNoticeToCloud,
     deleteCloudNotice,
     restoreBackupFromDriveByDays,
-  } = useCloudStorageSync();
+  } = useCloudStorageSync({ autoLoadMode: "connect" });
 
   const backToAdminHref = initialToken
     ? `/notice-verification/${initialToken}/next`

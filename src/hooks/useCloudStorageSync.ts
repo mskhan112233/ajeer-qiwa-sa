@@ -56,6 +56,7 @@ import {
   fetchNoticesFromFirestore,
   fetchNoticesPageFromFirestore,
   loadDriveFolderSettings,
+  patchNoticeDriveMetadataInFirestore,
   saveDriveAccountToFirestore,
   saveDriveFolderSettings,
   saveNoticeToFirestore,
@@ -86,8 +87,10 @@ import {
 } from "@/utils/appsScriptDriveSync";
 import { extractCompactPermitSeed } from "@/utils/noticeToken";
 
-const CLOUD_LOAD_PAGE_SIZE = 12;
-const DRIVE_DOWNLOAD_BATCH_SIZE = 4;
+const CLOUD_LOAD_PAGE_SIZE = 25;
+const DRIVE_DOWNLOAD_BATCH_SIZE = 6;
+
+export type CloudSyncAutoLoadMode = "editor" | "saved" | "connect";
 
 function toFriendlyErrorStatus(error: unknown): CloudSyncStatus {
   if (error instanceof DriveApiError) {
@@ -608,7 +611,10 @@ function applyAppsScriptUploadToOutcome(params: {
  * multi-account Google Drive pool (`driveAccounts`), live storage quota checks,
  * automatic quota failover across Gmail accounts, and Cloud Firestore notice sync.
  */
-export function useCloudStorageSync() {
+export function useCloudStorageSync(options?: {
+  autoLoadMode?: CloudSyncAutoLoadMode;
+}) {
+  const autoLoadMode = options?.autoLoadMode ?? "connect";
   const [adminUser, setAdminUser] = useState<User | null>(null);
   const [driveAccounts, setDriveAccounts] = useState<DriveAccountEntry[]>([]);
   const [driveFolder, setDriveFolder] = useState<DriveFolderConfig | null>(null);
@@ -990,11 +996,15 @@ export function useCloudStorageSync() {
 
   const refreshCloudState = useCallback(
     async (user: User | null) => {
+      if (autoLoadMode !== "connect") {
+        return;
+      }
+
       try {
         const [savedFolder, accounts, notices] = await Promise.all([
           loadDriveFolderSettings().catch(() => null),
           fetchDriveAccountsFromFirestore().catch(() => []),
-          fetchNoticesFromFirestore(50).catch(() => []),
+          fetchNoticesFromFirestore(CLOUD_LOAD_PAGE_SIZE).catch(() => []),
         ]);
         mergeAndCacheNotices(
           notices.map((n) => ({
@@ -1057,25 +1067,39 @@ export function useCloudStorageSync() {
             const existingPrimary = currentAccounts.find(
               (acc) => acc.email.toLowerCase() === primaryEmail
             );
-            const savedPrimary = await saveDriveAccountToFirestore({
-              id: buildDriveAccountId(primaryEmail),
-              email: primaryEmail,
-              priority: existingPrimary?.priority ?? 0,
-              folderId: bridgeStatus.folderId,
-              folderName: bridgeStatus.folderName,
-              folderUrl: bridgeStatus.folderUrl,
-              storageLimitBytes: bridgeStatus.storageLimitBytes,
-              storageUsageBytes: bridgeStatus.storageUsageBytes,
-              status: "active",
-              isPrimary: true,
-              ownerEmail: AUTHORIZED_ADMIN_EMAIL,
-              createdAt: existingPrimary?.createdAt,
-            }).catch(() => existingPrimary ?? null);
-            if (savedPrimary) {
-              currentAccounts = [
-                savedPrimary,
-                ...currentAccounts.filter((acc) => acc.id !== savedPrimary.id),
-              ].sort((a, b) => a.priority - b.priority);
+            const usageDelta = existingPrimary
+              ? Math.abs(
+                  existingPrimary.storageUsageBytes -
+                    bridgeStatus.storageUsageBytes
+                )
+              : Number.MAX_SAFE_INTEGER;
+            const accountChanged =
+              !existingPrimary ||
+              existingPrimary.folderId !== bridgeStatus.folderId ||
+              existingPrimary.status !== "active" ||
+              usageDelta > 16384;
+
+            if (accountChanged) {
+              const savedPrimary = await saveDriveAccountToFirestore({
+                id: buildDriveAccountId(primaryEmail),
+                email: primaryEmail,
+                priority: existingPrimary?.priority ?? 0,
+                folderId: bridgeStatus.folderId,
+                folderName: bridgeStatus.folderName,
+                folderUrl: bridgeStatus.folderUrl,
+                storageLimitBytes: bridgeStatus.storageLimitBytes,
+                storageUsageBytes: bridgeStatus.storageUsageBytes,
+                status: "active",
+                isPrimary: true,
+                ownerEmail: AUTHORIZED_ADMIN_EMAIL,
+                createdAt: existingPrimary?.createdAt,
+              }).catch(() => existingPrimary ?? null);
+              if (savedPrimary) {
+                currentAccounts = [
+                  savedPrimary,
+                  ...currentAccounts.filter((acc) => acc.id !== savedPrimary.id),
+                ].sort((a, b) => a.priority - b.priority);
+              }
             }
 
             const bridgeFolder: DriveFolderConfig = {
@@ -1086,17 +1110,20 @@ export function useCloudStorageSync() {
               updatedAt: new Date().toISOString(),
             };
             setDriveFolder(bridgeFolder);
-            void saveDriveFolderSettings(bridgeFolder).catch(() => undefined);
+            if (!savedFolder || savedFolder.folderId !== bridgeStatus.folderId) {
+              void saveDriveFolderSettings(bridgeFolder).catch(() => undefined);
+            }
           }
         }
 
         updateDriveAccountsState(currentAccounts);
         void reconcilePendingQueue(user, currentAccounts);
       } catch {
-        // Preserve local/Drive cache seamlessly if Firestore is temporarily unreachable.
+        // Preserve runtime cache seamlessly if Firestore is temporarily unreachable.
       }
     },
     [
+      autoLoadMode,
       mergeAndCacheNotices,
       reconcilePendingQueue,
       registerOrUpdateDriveAccount,
@@ -1464,7 +1491,7 @@ export function useCloudStorageSync() {
       let candidateAccounts = buildCandidateDriveAccounts(
         driveAccountsRef.current
       );
-      if (candidateAccounts.length === 0) {
+      if (candidateAccounts.length === 0 && hasAppsScriptDriveBridge() === false) {
         const remoteAccounts = await fetchDriveAccountsFromFirestore().catch(
           () => []
         );
@@ -1540,6 +1567,7 @@ export function useCloudStorageSync() {
       const firestoreTask = (async (): Promise<SyncedNoticeRecord | null> => {
         const saved = await saveNoticeToFirestore({
           existingNoticeId: noticeId,
+          knownCreatedAt: existingRecord?.createdAt,
           formData: params.formData,
           token: params.token,
           shareUrl: params.shareUrl,
@@ -1593,13 +1621,17 @@ export function useCloudStorageSync() {
             formData: params.formData,
             token: params.token,
             shareUrl: params.shareUrl,
+            driveFileId:
+              params.existingTarget?.driveFileId || existingRecord?.driveFileId,
           });
           if (bridgeUpload) {
             syncedTursoViaSave = bridgeUpload.tursoSaved;
             applyAppsScriptUploadToOutcome({
               outcome,
               bridgeUpload,
-              persistMetadata: true,
+              persistMetadata: !candidateAccounts.some(
+                (acc) => acc.folderId === bridgeUpload.folderId
+              ),
             });
           }
         }
@@ -1629,13 +1661,17 @@ export function useCloudStorageSync() {
             formData: params.formData,
             token: params.token,
             shareUrl: params.shareUrl,
+            driveFileId:
+              params.existingTarget?.driveFileId || existingRecord?.driveFileId,
           });
           if (bridgeUpload) {
             syncedTursoViaSave = bridgeUpload.tursoSaved;
             applyAppsScriptUploadToOutcome({
               outcome,
               bridgeUpload,
-              persistMetadata: true,
+              persistMetadata: !candidateAccounts.some(
+                (acc) => acc.folderId === bridgeUpload.folderId
+              ),
             });
           }
         }
@@ -1702,38 +1738,38 @@ export function useCloudStorageSync() {
       const tursoSaved = Boolean(driveOutcome?.tursoSaved);
 
       if (firestoreRecord && driveUpload) {
-        const patchedRecord = await saveNoticeToFirestore({
-          existingNoticeId: noticeId,
-          formData: params.formData,
-          token: params.token,
-          shareUrl: params.shareUrl,
-          driveFileId: driveUpload.fileId,
-          driveFolderId: driveUpload.folderId,
-          driveFileUrl: driveUpload.fileUrl,
-          driveFileName: driveUpload.fileName,
-          driveAccountEmail: driveOutcome?.uploadedAccountEmail || undefined,
-          syncedAt: driveUpload.syncedAt,
-        })
-          .then(
-            (saved): SyncedNoticeRecord => ({
-              ...saved,
-              storageSource: "both",
-              tursoSaved,
-            })
-          )
-          .catch(() => ({
-            ...firestoreRecord,
+        const needsDriveMetaPatch =
+          firestoreRecord.driveFileId !== driveUpload.fileId ||
+          firestoreRecord.driveFolderId !== driveUpload.folderId ||
+          firestoreRecord.driveFileUrl !== driveUpload.fileUrl ||
+          firestoreRecord.driveFileName !== driveUpload.fileName ||
+          firestoreRecord.driveAccountEmail !==
+            (driveOutcome?.uploadedAccountEmail || undefined);
+
+        if (needsDriveMetaPatch) {
+          void patchNoticeDriveMetadataInFirestore(noticeId, {
             driveFileId: driveUpload.fileId,
             driveFolderId: driveUpload.folderId,
             driveFileUrl: driveUpload.fileUrl,
             driveFileName: driveUpload.fileName,
-            driveAccountEmail:
-              driveOutcome?.uploadedAccountEmail ||
-              firestoreRecord.driveAccountEmail,
+            driveAccountEmail: driveOutcome?.uploadedAccountEmail || undefined,
             syncedAt: driveUpload.syncedAt,
-            storageSource: "both" as const,
-            tursoSaved,
-          }));
+          }).catch(() => undefined);
+        }
+
+        const patchedRecord: SyncedNoticeRecord = {
+          ...firestoreRecord,
+          driveFileId: driveUpload.fileId,
+          driveFolderId: driveUpload.folderId,
+          driveFileUrl: driveUpload.fileUrl,
+          driveFileName: driveUpload.fileName,
+          driveAccountEmail:
+            driveOutcome?.uploadedAccountEmail ||
+            firestoreRecord.driveAccountEmail,
+          syncedAt: driveUpload.syncedAt,
+          storageSource: "both",
+          tursoSaved,
+        };
 
         mergeAndCacheNotices([patchedRecord]);
         removePendingSyncRecord(noticeId);
@@ -2420,12 +2456,13 @@ export function useCloudStorageSync() {
     };
 
     try {
-      const [firestoreSettled, driveSettled, tursoSettled] =
-        await Promise.allSettled([
-          streamFirestorePages(),
-          streamDrivePages(),
-          streamTursoPages(),
-        ]);
+      const [firestoreSettled, tursoSettled] = await Promise.allSettled([
+        streamFirestorePages(),
+        streamTursoPages(),
+      ]);
+
+      const driveRecords =
+        quickLoadRunIdRef.current === runId ? await streamDrivePages() : [];
 
       if (quickLoadRunIdRef.current !== runId) {
         return initialCached;
@@ -2433,8 +2470,6 @@ export function useCloudStorageSync() {
 
       const firestoreRecords =
         firestoreSettled.status === "fulfilled" ? firestoreSettled.value : [];
-      const driveRecords =
-        driveSettled.status === "fulfilled" ? driveSettled.value : [];
       const tursoRecords =
         tursoSettled.status === "fulfilled" ? tursoSettled.value : [];
 

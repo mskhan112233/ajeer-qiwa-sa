@@ -47,7 +47,7 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
     cloudNotices,
     deleteCloudNotice,
     quickLoadCloudLinks,
-  } = useCloudStorageSync();
+  } = useCloudStorageSync({ autoLoadMode: "saved" });
 
   useEffect(() => {
     if (!isAuthReady) {

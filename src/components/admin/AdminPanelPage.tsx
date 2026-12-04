@@ -43,7 +43,9 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     copyShareUrl,
   } = useAdminNoticeBuilder(initialToken);
 
-  const { syncNoticeToCloud, syncStatus } = useCloudStorageSync();
+  const { syncNoticeToCloud, syncStatus } = useCloudStorageSync({
+    autoLoadMode: "editor",
+  });
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const syncedFingerprintRef = useRef<string>("");
   const [savePopup, setSavePopup] = useState<SavePopupData>({
