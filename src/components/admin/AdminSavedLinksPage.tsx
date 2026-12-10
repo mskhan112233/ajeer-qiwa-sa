@@ -15,6 +15,7 @@ import type {
   SyncedNoticeRecord,
   VerificationResultState,
 } from "@/types/verification";
+import { buildDualShareLinks } from "@/utils/shareLinks";
 
 type SavedLinksViewMode = "grid" | "list";
 
@@ -118,12 +119,15 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
     return items.filter((item) => {
       const statusText = item.state === "valid" ? "ساري / فعال" : "غير صالح";
       const sharePath = `/notice-verification/${item.token}`;
+      const [primaryLink, secondaryLink] = buildDualShareLinks(item.token);
       const searchableParts = [
         item.permitNumber,
         item.workerName,
         statusText,
         item.token,
         sharePath,
+        primaryLink.url,
+        secondaryLink.url,
         item.driveEmail ?? "",
         item.cloudRecord?.shareUrl ?? "",
         item.cloudRecord?.form.workerId ?? "",
@@ -339,6 +343,7 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
             >
               {filteredItems.map((item) => {
                 const isDeleting = deletingKey === item.key;
+                const dualLinks = buildDualShareLinks(item.token);
 
                 return (
                   <article
@@ -369,6 +374,24 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
                         {item.workerName}
                       </div>
 
+                      <div className="adminSavedCard__links">
+                        {dualLinks.map((link) => (
+                          <a
+                            key={link.key}
+                            href={link.url}
+                            className="adminSavedCard__linkRow"
+                            title={link.url}
+                          >
+                            <span className="adminSavedCard__linkTag">
+                              {link.badge}
+                            </span>
+                            <span className="adminSavedCard__linkUrl" dir="ltr">
+                              {link.url}
+                            </span>
+                          </a>
+                        ))}
+                      </div>
+
                       <div className="adminSavedCard__metaRow">
                         <span className="adminSavedCard__source">
                           {item.sourceLabel}
@@ -397,18 +420,30 @@ function AdminSavedLinksContent({ initialToken }: { initialToken?: string }) {
                         تعديل
                       </a>
 
-                      <button
-                        type="button"
-                        className={
-                          copiedId === item.key
-                            ? "adminSavedActionBtn adminSavedActionBtn--copied"
-                            : "adminSavedActionBtn adminSavedActionBtn--copy"
-                        }
-                        disabled={isDeleting}
-                        onClick={() => void copyShareUrl(item.token, item.key)}
-                      >
-                        {copiedId === item.key ? "تم النسخ ✓" : "نسخ"}
-                      </button>
+                      {dualLinks.map((link, linkIdx) => {
+                        const copyKey =
+                          linkIdx === 0 ? item.key : `${item.key}_secondary`;
+                        const isCopied = copiedId === copyKey;
+                        return (
+                          <button
+                            key={link.key}
+                            type="button"
+                            className={
+                              isCopied
+                                ? "adminSavedActionBtn adminSavedActionBtn--copied"
+                                : "adminSavedActionBtn adminSavedActionBtn--copy"
+                            }
+                            disabled={isDeleting}
+                            onClick={() =>
+                              void copyShareUrl(item.token, copyKey, link.origin)
+                            }
+                          >
+                            {isCopied
+                              ? `تم النسخ ${linkIdx + 1} ✓`
+                              : `نسخ ${linkIdx + 1}`}
+                          </button>
+                        );
+                      })}
 
                       <button
                         type="button"

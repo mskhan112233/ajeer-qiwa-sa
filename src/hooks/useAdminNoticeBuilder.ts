@@ -13,7 +13,11 @@ import {
   INVALID_PRESET_TEXT,
   VALID_PRESET_TEXT,
 } from "@/data/adminData";
-import { AUTHORIZED_ADMIN_EMAIL } from "@/data/firebaseConfig";
+import {
+  AUTHORIZED_ADMIN_EMAIL,
+  PRIMARY_SHARE_ORIGIN,
+} from "@/data/firebaseConfig";
+import { buildDualShareLinks } from "@/utils/shareLinks";
 import type {
   AdminNoticeFormData,
   AdminRecentLinkItem,
@@ -112,24 +116,9 @@ function saveRecentLinks(items: AdminRecentLinkItem[]): void {
   notifyHistoryListeners();
 }
 
-function getClientOriginSnapshot(): string {
-  if (typeof window === "undefined") {
-    return "";
-  }
-  return window.location.origin;
-}
-
-function getServerOriginSnapshot(): string {
-  return "";
-}
-
 const DEFAULT_SESSION_IAT = 1791794057;
 const iatListeners = new Set<() => void>();
 let currentClientSessionIat: number | null = null;
-
-function subscribeNoop(): () => void {
-  return () => {};
-}
 
 function subscribeIat(callback: () => void): () => void {
   iatListeners.add(callback);
@@ -210,11 +199,6 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const userEditedRef = useRef<boolean>(false);
   const hasSavedNewDraftRef = useRef<boolean>(false);
 
-  const origin = useSyncExternalStore(
-    subscribeNoop,
-    getClientOriginSnapshot,
-    getServerOriginSnapshot
-  );
   const sessionIat = useSyncExternalStore(
     subscribeIat,
     getClientSessionIatSnapshot,
@@ -256,7 +240,9 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     [activeIat, formData, isLegacyEdit]
   );
   const relativePath = `/notice-verification/${token}`;
-  const fullShareUrl = origin ? `${origin}${relativePath}` : relativePath;
+  const shareLinks = useMemo(() => buildDualShareLinks(token), [token]);
+  const fullShareUrl = shareLinks[0].url;
+  const secondaryShareUrl = shareLinks[1].url;
 
   const previewContent = useMemo(
     () => buildVerificationContentFromForm(formData),
@@ -595,15 +581,19 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   );
 
   const copyShareUrl = useCallback(
-    async (targetToken?: string, feedbackKey = "main") => {
+    async (
+      targetToken?: string,
+      feedbackKey = "main",
+      targetOrigin = PRIMARY_SHARE_ORIGIN
+    ) => {
       const targetPath = `/notice-verification/${targetToken ?? token}`;
-      const urlToCopy = origin ? `${origin}${targetPath}` : targetPath;
+      const urlToCopy = `${targetOrigin}${targetPath}`;
       const success = await copyTextSafely(urlToCopy);
       if (success) {
         setCopiedId(feedbackKey);
       }
     },
-    [origin, token]
+    [token]
   );
 
   const loadHistoryToken = useCallback(
@@ -644,6 +634,8 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     token,
     relativePath,
     fullShareUrl,
+    secondaryShareUrl,
+    shareLinks,
     previewContent,
     showAdvanced,
     setShowAdvanced,

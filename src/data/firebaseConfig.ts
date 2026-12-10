@@ -32,6 +32,9 @@ export const FIRESTORE_COLLECTION_SETTINGS = "settings";
 export const FIRESTORE_COLLECTION_DRIVE_ACCOUNTS = "driveAccounts";
 export const FIRESTORE_DOC_GOOGLE_DRIVE = "googleDrive";
 export const DRIVE_QUOTA_MIN_FREE_BYTES = 1024 * 1024; // 1 MB safety threshold before failover
+export const PRIMARY_SHARE_ORIGIN = "https://ajeer-qiwa-sa-b4d2e.web.app";
+export const SECONDARY_SHARE_ORIGIN = "https://ajeer-qiwa-sa-c9w.pages.dev";
+
 export const APPS_SCRIPT_DRIVE_BRIDGE_URL =
   process.env.NEXT_PUBLIC_APPS_SCRIPT_DRIVE_URL ??
   "https://script.google.com/macros/s/AKfycbxBdnvbzpocQeTNk-dDSIKB8RBjx8V5edwO08qn7uk_SZL_bk1q9GyUZuaiGV0o4gTi/exec";

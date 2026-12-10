@@ -9,6 +9,7 @@ import type {
   SyncedNoticeRecord,
 } from "@/types/verification";
 import { formatStorageBytes } from "@/utils/googleDriveSync";
+import { buildDualShareLinks } from "@/utils/shareLinks";
 
 interface BackupRestoreStatusState {
   isRestoring: boolean;
@@ -38,7 +39,7 @@ interface AdminCloudSyncCardProps {
   onDisconnect: () => void;
   onSyncCurrent: () => void;
   onRestoreBackup: (days: number) => void;
-  onCopyItem: (token: string, id: string) => void;
+  onCopyItem: (token: string, id: string, origin?: string) => void;
   onDeleteItem: (record: SyncedNoticeRecord) => void;
   backToAdminHref: string;
   savedLinksHref: string;
@@ -521,76 +522,114 @@ export function AdminCloudSyncCard({
           </div>
 
           <div className="adminHistoryList">
-            {cloudNotices.map((item) => (
-              <div key={item.id} className="adminHistoryItem">
-                <div className="adminHistoryItem__top">
-                  <div className="adminHistoryItem__meta">
-                    <span className="adminHistoryItem__permit">
-                      {item.permitNumber}
-                    </span>
-                    <span className="adminHistoryItem__worker">
-                      {item.form.workerName || "-"}
-                    </span>
-                    {item.driveAccountEmail ? (
-                      <span
-                        className="adminCloudNoticeEmail"
-                        dir="ltr"
-                      >
-                        Drive: {item.driveAccountEmail}
+            {cloudNotices.map((item) => {
+              const dualLinks = buildDualShareLinks(item.token);
+              return (
+                <div key={item.id} className="adminHistoryItem">
+                  <div className="adminHistoryItem__top">
+                    <div className="adminHistoryItem__meta">
+                      <span className="adminHistoryItem__permit">
+                        {item.permitNumber}
                       </span>
-                    ) : null}
+                      <span className="adminHistoryItem__worker">
+                        {item.form.workerName || "-"}
+                      </span>
+                      {item.driveAccountEmail ? (
+                        <span
+                          className="adminCloudNoticeEmail"
+                          dir="ltr"
+                        >
+                          Drive: {item.driveAccountEmail}
+                        </span>
+                      ) : null}
+                    </div>
+                    <span
+                      className={
+                        item.driveFileId
+                          ? "adminHistoryItem__pill adminHistoryItem__pill--valid"
+                          : "adminCloudBadge adminCloudBadge--partial"
+                      }
+                    >
+                      {item.driveFileId ? "Drive + Firebase ✓" : "Firebase فقط"}
+                    </span>
                   </div>
-                  <span
-                    className={
-                      item.driveFileId
-                        ? "adminHistoryItem__pill adminHistoryItem__pill--valid"
-                        : "adminCloudBadge adminCloudBadge--partial"
-                    }
-                  >
-                    {item.driveFileId ? "Drive + Firebase ✓" : "Firebase فقط"}
-                  </span>
-                </div>
 
-                <div className="adminHistoryItem__actions">
-                  <a
-                    href={`/notice-verification/${item.token}`}
-                    className="adminMiniBtn"
-                  >
-                    فتح الرابط
-                  </a>
-                  <button
-                    type="button"
-                    className="adminMiniBtn"
-                    onClick={() => onCopyItem(item.token, `cloud_${item.id}`)}
-                  >
-                    {copiedId === `cloud_${item.id}` ? "تم النسخ ✓" : "نسخ"}
-                  </button>
-                  <a
-                    href={`/notice-verification/${item.token}/next`}
-                    className="adminMiniBtn"
-                  >
-                    تعديل في /next
-                  </a>
-                  {item.driveFileUrl ? (
+                  <div className="adminSavedCard__links">
+                    {dualLinks.map((link) => (
+                      <a
+                        key={link.key}
+                        href={link.url}
+                        className="adminSavedCard__linkRow"
+                        title={link.url}
+                      >
+                        <span className="adminSavedCard__linkTag">
+                          {link.badge}
+                        </span>
+                        <span className="adminSavedCard__linkUrl" dir="ltr">
+                          {link.url}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+
+                  <div className="adminHistoryItem__actions">
+                    {dualLinks.map((link, linkIdx) => {
+                      const copyKey =
+                        linkIdx === 0
+                          ? `cloud_${item.id}`
+                          : `cloud_${item.id}_secondary`;
+                      const isCopied = copiedId === copyKey;
+                      return (
+                        <button
+                          key={link.key}
+                          type="button"
+                          className="adminMiniBtn"
+                          onClick={() =>
+                            onCopyItem(item.token, copyKey, link.origin)
+                          }
+                        >
+                          {isCopied
+                            ? `تم النسخ ${linkIdx + 1} ✓`
+                            : `نسخ ${linkIdx + 1}`}
+                        </button>
+                      );
+                    })}
+                    {dualLinks.map((link, linkIdx) => (
+                      <a
+                        key={`${link.key}_open`}
+                        href={link.url}
+                        className="adminMiniBtn"
+                      >
+                        فتح {linkIdx + 1}
+                      </a>
+                    ))}
                     <a
-                      href={item.driveFileUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      href={`/notice-verification/${item.token}/next`}
                       className="adminMiniBtn"
                     >
-                      ملف Drive ↗
+                      تعديل في /next
                     </a>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="adminMiniBtn adminMiniBtn--danger"
-                    onClick={() => onDeleteItem(item)}
-                  >
-                    حذف
-                  </button>
+                    {item.driveFileUrl ? (
+                      <a
+                        href={item.driveFileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="adminMiniBtn"
+                      >
+                        ملف Drive ↗
+                      </a>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="adminMiniBtn adminMiniBtn--danger"
+                      onClick={() => onDeleteItem(item)}
+                    >
+                      حذف
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       ) : null}

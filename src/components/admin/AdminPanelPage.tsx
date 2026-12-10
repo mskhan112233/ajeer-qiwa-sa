@@ -26,8 +26,8 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
   const {
     formData,
     token,
-    relativePath,
     fullShareUrl,
+    shareLinks,
     previewContent,
     showAdvanced,
     setShowAdvanced,
@@ -153,8 +153,8 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     }
   };
 
-  const handleSidebarCopy = () => {
-    void copyShareUrl(undefined, "main");
+  const handleSidebarCopy = (targetOrigin: string, feedbackKey: string) => {
+    void copyShareUrl(undefined, feedbackKey, targetOrigin);
     if (syncedFingerprintRef.current !== currentFingerprint && !isSubmitting) {
       setIsSubmitting(true);
       void runCloudSave()
@@ -163,12 +163,14 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
     }
   };
 
-  const handleSidebarOpen = async (event: MouseEvent<HTMLAnchorElement>) => {
+  const handleSidebarOpen = async (
+    event: MouseEvent<HTMLAnchorElement>,
+    targetUrl: string
+  ) => {
     if (syncedFingerprintRef.current === currentFingerprint || isSubmitting) {
       return;
     }
     event.preventDefault();
-    const targetUrl = relativePath;
     setIsSubmitting(true);
     try {
       await runCloudSave();
@@ -529,11 +531,12 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
 
           <aside className="adminSidebarColumn">
             <AdminGeneratedLinkCard
-              fullShareUrl={fullShareUrl}
-              relativePath={relativePath}
-              isCopied={copiedId === "main"}
+              shareLinks={shareLinks}
+              copiedId={copiedId}
               onCopy={handleSidebarCopy}
-              onOpen={(event) => void handleSidebarOpen(event)}
+              onOpen={(event, targetUrl) =>
+                void handleSidebarOpen(event, targetUrl)
+              }
             />
 
             <AdminLivePreview content={previewContent} />
@@ -544,8 +547,10 @@ function AdminPanelContent({ initialToken }: AdminPanelPageProps) {
       <AdminSaveSuccessModal
         popup={savePopup}
         savedPageHref={savedPageHref}
-        isCopied={copiedId === "popup"}
-        onCopy={() => void copyShareUrl(savePopup.token, "popup")}
+        copiedId={copiedId}
+        onCopy={(origin, feedbackKey) =>
+          void copyShareUrl(savePopup.token, feedbackKey, origin)
+        }
         onClose={() => setSavePopup((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>

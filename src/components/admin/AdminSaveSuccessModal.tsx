@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { buildDualShareLinks } from "@/utils/shareLinks";
 
 export interface SavePopupData {
   isOpen: boolean;
@@ -14,20 +15,20 @@ export interface SavePopupData {
 interface AdminSaveSuccessModalProps {
   popup: SavePopupData;
   savedPageHref: string;
-  isCopied: boolean;
-  onCopy: () => void;
+  copiedId: string | null;
+  onCopy: (origin: string, feedbackKey: string) => void;
   onClose: () => void;
 }
 
 /**
  * Minimal confirmation popup opened only after save completion on `/next`.
- * Shows only red-text failure notices for any un-saved cloud provider plus
- * the Copy Link and All Record action buttons.
+ * Shows red-text failure notices for any un-saved cloud provider plus
+ * Copy actions for both share links and All Record navigation.
  */
 export function AdminSaveSuccessModal({
   popup,
   savedPageHref,
-  isCopied,
+  copiedId,
   onCopy,
   onClose,
 }: AdminSaveSuccessModalProps) {
@@ -53,6 +54,7 @@ export function AdminSaveSuccessModal({
   const allSaved = popup.hasFirestore && popup.hasDrive && popup.hasTurso;
   const bothCoreSaved = popup.hasFirestore && popup.hasDrive;
   const anySaved = popup.hasFirestore || popup.hasDrive || popup.hasTurso;
+  const shareLinks = buildDualShareLinks(popup.token);
 
   const modalTitle = bothCoreSaved
     ? "تم الحفظ في Google Drive و Firebase بنجاح"
@@ -117,15 +119,40 @@ export function AdminSaveSuccessModal({
           </div>
         ) : null}
 
-        <div className="adminSavePopup__actions adminSavePopup__actions--two">
-          <button
-            type="button"
-            className="adminBtn adminBtn--primary"
-            onClick={onCopy}
-          >
-            {isCopied ? "تم نسخ الرابط ✓" : "نسخ الرابط"}
-          </button>
+        <div className="adminSavePopup__dualLinks">
+          {shareLinks.map((link, index) => {
+            const copyKey = index === 0 ? "popup" : "popup_secondary";
+            const isCopied = copiedId === copyKey;
+            return (
+              <div key={link.key} className="adminSavePopup__linkRow">
+                <div className="adminSavePopup__linkMeta">
+                  <span className="adminDualLinkItem__label">{link.label}</span>
+                  <span className="adminDualLinkItem__badge" dir="ltr">
+                    {link.badge}
+                  </span>
+                </div>
+                <div className="adminSavePopup__linkBox" dir="ltr">
+                  {link.url}
+                </div>
+                <button
+                  type="button"
+                  className={
+                    isCopied
+                      ? "adminBtn adminBtn--success"
+                      : "adminBtn adminBtn--primary"
+                  }
+                  onClick={() => onCopy(link.origin, copyKey)}
+                >
+                  {isCopied
+                    ? `تم نسخ ${link.label} ✓`
+                    : `نسخ ${link.label} (${link.badge})`}
+                </button>
+              </div>
+            );
+          })}
+        </div>
 
+        <div className="adminSavePopup__actions adminSavePopup__actions--two">
           <a href={savedPageHref} className="adminBtn adminBtn--navy">
             كل السجلات
           </a>

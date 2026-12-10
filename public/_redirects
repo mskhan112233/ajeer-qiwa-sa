@@ -1,0 +1,4 @@
+/notice-verification/:token/next/connect /notice-verification/next/connect 200
+/notice-verification/:token/next/saved /notice-verification/next/saved 200
+/notice-verification/:token/next /notice-verification/next 200
+/notice-verification/:token /notice-verification 200

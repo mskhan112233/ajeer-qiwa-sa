@@ -1,21 +1,21 @@
 import type { MouseEvent } from "react";
 import { ADMIN_COPY } from "@/data/adminData";
+import type { ShareLinkEntry } from "@/utils/shareLinks";
 
 interface AdminGeneratedLinkCardProps {
-  fullShareUrl: string;
-  relativePath: string;
-  isCopied: boolean;
-  onCopy: () => void;
-  onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void;
+  shareLinks: readonly [ShareLinkEntry, ShareLinkEntry];
+  copiedId: string | null;
+  onCopy: (origin: string, feedbackKey: string) => void;
+  onOpen?: (event: MouseEvent<HTMLAnchorElement>, targetUrl: string) => void;
 }
 
 /**
- * Displays the generated shareable notice verification link with Copy and Open actions.
+ * Displays both generated shareable notice verification links (Firebase Hosting & Cloudflare Pages)
+ * with Copy and Open actions for each URL.
  */
 export function AdminGeneratedLinkCard({
-  fullShareUrl,
-  relativePath,
-  isCopied,
+  shareLinks,
+  copiedId,
   onCopy,
   onOpen,
 }: AdminGeneratedLinkCardProps) {
@@ -32,30 +32,57 @@ export function AdminGeneratedLinkCard({
 
       <p className="adminLinkHelper">{ADMIN_COPY.generatedLinkHelper}</p>
 
-      <div className="adminLinkBox" data-testid="generated-share-url">
-        {fullShareUrl}
-      </div>
+      <div className="adminDualLinksStack">
+        {shareLinks.map((link, index) => {
+          const copyKey = index === 0 ? "main" : "main_secondary";
+          const isCopied = copiedId === copyKey;
 
-      <div className="adminLinkActions">
-        <button
-          type="button"
-          className={
-            isCopied
-              ? "adminBtn adminBtn--success"
-              : "adminBtn adminBtn--primary"
-          }
-          onClick={onCopy}
-        >
-          {isCopied ? ADMIN_COPY.copiedLinkLabel : ADMIN_COPY.copyLinkLabel}
-        </button>
+          return (
+            <div key={link.key} className="adminDualLinkItem">
+              <div className="adminDualLinkItem__header">
+                <span className="adminDualLinkItem__label">{link.label}</span>
+                <span className="adminDualLinkItem__badge" dir="ltr">
+                  {link.badge}
+                </span>
+              </div>
 
-        <a
-          href={relativePath}
-          className="adminBtn adminBtn--navy"
-          onClick={onOpen}
-        >
-          {ADMIN_COPY.openLinkLabel}
-        </a>
+              <div
+                className="adminLinkBox"
+                data-testid={
+                  index === 0
+                    ? "generated-share-url"
+                    : "generated-share-url-secondary"
+                }
+              >
+                {link.url}
+              </div>
+
+              <div className="adminLinkActions">
+                <button
+                  type="button"
+                  className={
+                    isCopied
+                      ? "adminBtn adminBtn--success"
+                      : "adminBtn adminBtn--primary"
+                  }
+                  onClick={() => onCopy(link.origin, copyKey)}
+                >
+                  {isCopied
+                    ? ADMIN_COPY.copiedLinkLabel
+                    : `نسخ ${link.label}`}
+                </button>
+
+                <a
+                  href={link.url}
+                  className="adminBtn adminBtn--navy"
+                  onClick={(event) => onOpen?.(event, link.url)}
+                >
+                  فتح {link.label}
+                </a>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </section>
   );

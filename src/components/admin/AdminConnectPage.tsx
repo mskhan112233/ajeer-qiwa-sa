@@ -116,8 +116,8 @@ function AdminConnectContent({ initialToken }: AdminConnectPageProps) {
             })
           }
           onRestoreBackup={(days) => void restoreBackupFromDriveByDays(days)}
-          onCopyItem={(itemToken, itemId) =>
-            void copyShareUrl(itemToken, itemId)
+          onCopyItem={(itemToken, itemId, itemOrigin) =>
+            void copyShareUrl(itemToken, itemId, itemOrigin)
           }
           onDeleteItem={(record) => void deleteCloudNotice(record)}
           backToAdminHref={backToAdminHref}

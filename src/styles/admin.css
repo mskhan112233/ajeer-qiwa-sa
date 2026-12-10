@@ -1654,3 +1654,115 @@
   min-width: 160px;
   justify-content: center;
 }
+
+.adminDualLinksStack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.adminDualLinkItem {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.adminDualLinkItem:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.adminDualLinkItem .adminLinkBox {
+  margin-bottom: 4px;
+}
+
+.adminDualLinkItem__header,
+.adminSavePopup__linkMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adminDualLinkItem__label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1f2548;
+}
+
+.adminDualLinkItem__badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #176747;
+  border: 1px solid #a7f3d0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.adminSavePopup__dualLinks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adminSavePopup__linkRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.adminSavePopup__linkRow .adminBtn {
+  width: 100%;
+}
+
+.adminSavedCard__links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.adminSavedCard__linkRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  text-decoration: none;
+  color: #1f2548;
+  min-width: 0;
+  transition: border-color 0.15s ease;
+}
+
+.adminSavedCard__linkRow:hover {
+  border-color: #176747;
+}
+
+.adminSavedCard__linkTag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #176747;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.adminSavedCard__linkUrl {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: #475569;
+}
