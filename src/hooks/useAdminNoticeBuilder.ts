@@ -33,8 +33,10 @@ import {
 import { listActiveDriveSessionEntries } from "@/utils/firebase";
 import {
   buildFirestoreNoticeId,
+  fetchSingleNoticeBatchFromFirestoreRest,
   fetchSingleNoticeByIdFromFirestore,
   fetchSingleNoticeByTokenFromFirestore,
+  fetchSingleNoticeByTokenFromFirestoreRest,
 } from "@/utils/firestoreNotices";
 import {
   fetchNoticeFromTursoViaAppsScript,
@@ -203,6 +205,8 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const [editingTarget, setEditingTarget] = useState<NoticeEditTarget | null>(
     null
   );
+  const [detachedInitialToken, setDetachedInitialToken] =
+    useState<boolean>(false);
   const userEditedRef = useRef<boolean>(false);
   const hasSavedNewDraftRef = useRef<boolean>(false);
 
@@ -226,17 +230,30 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     () => (initialToken ? parseNoticeToken(initialToken) : null),
     [initialToken]
   );
+  const effectiveInitialDecoded = detachedInitialToken ? null : initialDecoded;
 
   const editingTargetIat = editingTarget?.originalToken
     ? parseNoticeToken(editingTarget.originalToken).iat
     : undefined;
   const activeIat = editingTarget
-    ? (editingTargetIat ?? initialDecoded?.iat ?? sessionIat)
-    : (initialDecoded?.iat ?? sessionIat);
+    ? (editingTargetIat ?? effectiveInitialDecoded?.iat ?? sessionIat)
+    : (effectiveInitialDecoded?.iat ?? sessionIat);
+
+  const isLegacyEdit = Boolean(
+    (editingTarget?.originalToken &&
+      !parseNoticeToken(editingTarget.originalToken).overrides) ||
+      (!detachedInitialToken &&
+        initialToken &&
+        initialDecoded &&
+        !initialDecoded.overrides)
+  );
 
   const token = useMemo(
-    () => encodeAdminNoticeToken(formData, activeIat),
-    [activeIat, formData]
+    () =>
+      encodeAdminNoticeToken(formData, activeIat, {
+        includeDetails: !isLegacyEdit,
+      }),
+    [activeIat, formData, isLegacyEdit]
   );
   const relativePath = `/notice-verification/${token}`;
   const fullShareUrl = origin ? `${origin}${relativePath}` : relativePath;
@@ -294,37 +311,46 @@ export function useAdminNoticeBuilder(initialToken?: string) {
     }
 
     void (async () => {
+      const applyEditRecord = (
+        record: Awaited<ReturnType<typeof fetchSingleNoticeByIdFromFirestore>>
+      ) => {
+        if (!record?.form || cancelled || userEditedRef.current) {
+          return false;
+        }
+        setFormData(record.form);
+        setEditingTarget((prev) =>
+          prev ?? {
+            cloudNoticeId: record.id,
+            driveFileId: record.driveFileId,
+            driveFolderId: record.driveFolderId,
+            driveAccountEmail: record.driveAccountEmail,
+            originalToken: initialToken,
+            formData: record.form,
+          }
+        );
+        return true;
+      };
+
+      const restByIds =
+        await fetchSingleNoticeBatchFromFirestoreRest(candidateIds);
+      if (applyEditRecord(restByIds)) {
+        return;
+      }
+
+      const restByToken =
+        await fetchSingleNoticeByTokenFromFirestoreRest(initialToken);
+      if (applyEditRecord(restByToken)) {
+        return;
+      }
+
       for (const candidateId of candidateIds) {
         const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
-        if (record?.form && !cancelled && !userEditedRef.current) {
-          setFormData(record.form);
-          setEditingTarget((prev) =>
-            prev ?? {
-              cloudNoticeId: record.id,
-              driveFileId: record.driveFileId,
-              driveFolderId: record.driveFolderId,
-              driveAccountEmail: record.driveAccountEmail,
-              originalToken: initialToken,
-              formData: record.form,
-            }
-          );
+        if (applyEditRecord(record)) {
           return;
         }
       }
       const byToken = await fetchSingleNoticeByTokenFromFirestore(initialToken);
-      if (byToken?.form && !cancelled && !userEditedRef.current) {
-        setFormData(byToken.form);
-        setEditingTarget((prev) =>
-          prev ?? {
-            cloudNoticeId: byToken.id,
-            driveFileId: byToken.driveFileId,
-            driveFolderId: byToken.driveFolderId,
-            driveAccountEmail: byToken.driveAccountEmail,
-            originalToken: initialToken,
-            formData: byToken.form,
-          }
-        );
-      }
+      applyEditRecord(byToken);
     })().catch(() => undefined);
 
     if (hasAppsScriptDriveBridge()) {
@@ -481,6 +507,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const resetDefaults = useCallback(() => {
     userEditedRef.current = false;
     hasSavedNewDraftRef.current = false;
+    setDetachedInitialToken(true);
     bumpClientSessionIat();
     setFormData({ ...DEFAULT_ADMIN_FORM_DATA });
     setEditingTarget(null);
@@ -490,6 +517,7 @@ export function useAdminNoticeBuilder(initialToken?: string) {
   const clearEditingTarget = useCallback(() => {
     userEditedRef.current = false;
     hasSavedNewDraftRef.current = false;
+    setDetachedInitialToken(true);
     bumpClientSessionIat();
     setEditingTarget(null);
     clearPendingEditTarget();

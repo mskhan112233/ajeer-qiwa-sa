@@ -31,29 +31,22 @@ import type {
   VerificationResultState,
 } from "@/types/verification";
 import { getFirebaseFirestore } from "@/utils/firebase";
+import {
+  buildFirestoreNoticeId,
+  clampString,
+  fetchSingleNoticeBatchFromFirestoreRest,
+  fetchSingleNoticeByTokenFromFirestoreRest,
+  type FirestoreFormMap,
+  mapAdminFormToFirestore,
+  mapFirestoreDocToSyncedNotice,
+  normalizeTimestampString,
+} from "@/utils/firestoreRest";
 
-interface FirestoreFormMap {
-  decisionTitle: string;
-  resultTitle: string;
-  resultSubtitle: string;
-  confirmText1: string;
-  confirmText2: string;
-  permitSectionTitle: string;
-  permitNumber: string;
-  permitType: string;
-  startDate: string;
-  endDate: string;
-  workerSectionTitle: string;
-  workerName: string;
-  workerId: string;
-  nationality: string;
-  occupation: string;
-  gender: string;
-  birthDate: string;
-  facilitySectionTitle: string;
-  facilityNumber: string;
-  facilityName: string;
-}
+export {
+  buildFirestoreNoticeId,
+  fetchSingleNoticeBatchFromFirestoreRest,
+  fetchSingleNoticeByTokenFromFirestoreRest,
+};
 
 interface FirestoreNoticePayload {
   id: string;
@@ -73,38 +66,6 @@ interface FirestoreNoticePayload {
   syncedAt?: string;
 }
 
-function clampString(value: unknown, maxLen: number): string {
-  if (typeof value !== "string") {
-    return "";
-  }
-  return value.length <= maxLen ? value : value.slice(0, maxLen);
-}
-
-/**
- * Generates a deterministic Firestore-safe document ID (>= 18 chars) from permit number and token.
- */
-export function buildFirestoreNoticeId(
-  token: string,
-  permitNumber: string
-): string {
-  let h1 = 2166136261;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < token.length; i += 1) {
-    const ch = token.charCodeAt(i);
-    h1 ^= ch;
-    h1 = Math.imul(h1, 16777619);
-    h2 ^= ch + ((i * 31) & 0xff);
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  const hexHash = `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
-  const normalizedPermit = permitNumber.replace(/^TQ/i, "").trim();
-  const slug = normalizedPermit
-    .replace(/[^a-zA-Z0-9_-]/g, "")
-    .slice(0, 32);
-  const prefix = slug || "notice";
-  return `${prefix}_${hexHash}`.slice(0, 64);
-}
-
 /**
  * Builds a deterministic Firestore-safe account ID from an email address.
  */
@@ -114,75 +75,6 @@ export function buildDriveAccountId(email: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "_")
     .slice(0, 128);
-}
-
-function mapAdminFormToFirestore(form: AdminNoticeFormData): FirestoreFormMap {
-  return {
-    decisionTitle: clampString(form.documentTitle, 500),
-    resultTitle: clampString(form.resultText, 500),
-    resultSubtitle: clampString(form.resultSubtext, 500),
-    confirmText1: clampString(form.copyLinePrimary, 500),
-    confirmText2: clampString(form.copyLineSecondary, 500),
-    permitSectionTitle: clampString(form.permitSectionTitle, 500),
-    permitNumber: clampString(form.permitNumber, 500),
-    permitType: clampString(form.permitType, 500),
-    startDate: clampString(form.startDate, 500),
-    endDate: clampString(form.endDate, 500),
-    workerSectionTitle: clampString(form.workerSectionTitle, 500),
-    workerName: clampString(form.workerName, 500),
-    workerId: clampString(form.workerId, 500),
-    nationality: clampString(form.nationality, 500),
-    occupation: clampString(form.profession, 500),
-    gender: clampString(form.gender, 500),
-    birthDate: clampString(form.birthDate, 500),
-    facilitySectionTitle: clampString(form.facilitySectionTitle, 500),
-    facilityNumber: clampString(form.facilityNumber, 500),
-    facilityName: clampString(form.facilityName, 500),
-  };
-}
-
-function mapFirestoreToAdminForm(
-  rawForm: Partial<FirestoreFormMap> | undefined,
-  fallbackStatus: VerificationResultState
-): AdminNoticeFormData {
-  return {
-    state: fallbackStatus,
-    documentTitle: rawForm?.decisionTitle ?? "",
-    resultText: rawForm?.resultTitle ?? "",
-    resultSubtext: rawForm?.resultSubtitle ?? "",
-    copyLinePrimary: rawForm?.confirmText1 ?? "",
-    copyLineSecondary: rawForm?.confirmText2 ?? "",
-    permitSectionTitle: rawForm?.permitSectionTitle ?? "",
-    permitNumber: rawForm?.permitNumber ?? "",
-    permitType: rawForm?.permitType ?? "",
-    startDate: rawForm?.startDate ?? "",
-    endDate: rawForm?.endDate ?? "",
-    workerSectionTitle: rawForm?.workerSectionTitle ?? "",
-    workerName: rawForm?.workerName ?? "",
-    workerId: rawForm?.workerId ?? "",
-    nationality: rawForm?.nationality ?? "",
-    profession: rawForm?.occupation ?? "",
-    gender: rawForm?.gender ?? "",
-    birthDate: rawForm?.birthDate ?? "",
-    facilitySectionTitle: rawForm?.facilitySectionTitle ?? "",
-    facilityNumber: rawForm?.facilityNumber ?? "",
-    facilityName: rawForm?.facilityName ?? "",
-  };
-}
-
-function normalizeTimestampString(value: unknown): string {
-  if (typeof value === "string" && value.trim()) {
-    return clampString(value, 64);
-  }
-  if (
-    value &&
-    typeof value === "object" &&
-    "toDate" in value &&
-    typeof (value as { toDate: () => Date }).toDate === "function"
-  ) {
-    return (value as { toDate: () => Date }).toDate().toISOString();
-  }
-  return new Date().toISOString();
 }
 
 /**
@@ -517,45 +409,6 @@ export async function patchNoticeDriveMetadataInFirestore(
 
   const db = getFirebaseFirestore();
   await updateDoc(doc(db, FIRESTORE_COLLECTION_NOTICES, noticeId), patch);
-}
-
-function mapFirestoreDocToSyncedNotice(
-  docId: string,
-  data: Record<string, unknown>
-): SyncedNoticeRecord {
-  const status: VerificationResultState =
-    data.status === "invalid" ? "invalid" : "valid";
-  return {
-    id: typeof data.id === "string" ? data.id : docId,
-    status,
-    permitNumber:
-      typeof data.permitNumber === "string" ? data.permitNumber : "-",
-    token: typeof data.token === "string" ? data.token : "",
-    shareUrl: typeof data.shareUrl === "string" ? data.shareUrl : "",
-    ownerEmail:
-      typeof data.ownerEmail === "string"
-        ? data.ownerEmail
-        : AUTHORIZED_ADMIN_EMAIL,
-    form: mapFirestoreToAdminForm(
-      data.form as Partial<FirestoreFormMap> | undefined,
-      status
-    ),
-    driveFileId:
-      typeof data.driveFileId === "string" ? data.driveFileId : undefined,
-    driveFolderId:
-      typeof data.driveFolderId === "string" ? data.driveFolderId : undefined,
-    driveFileUrl:
-      typeof data.driveFileUrl === "string" ? data.driveFileUrl : undefined,
-    driveFileName:
-      typeof data.driveFileName === "string" ? data.driveFileName : undefined,
-    driveAccountEmail:
-      typeof data.driveAccountEmail === "string"
-        ? data.driveAccountEmail
-        : undefined,
-    syncedAt: typeof data.syncedAt === "string" ? data.syncedAt : undefined,
-    createdAt: normalizeTimestampString(data.createdAt),
-    updatedAt: normalizeTimestampString(data.updatedAt),
-  };
 }
 
 export interface FirestoreNoticesPageResult {

@@ -2,11 +2,10 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { logEvent } from "firebase/analytics";
-import { getFirebaseApp, initFirebaseAnalytics } from "@/utils/firebase";
 
 /**
- * Initializes Firebase App and Analytics on the client and tracks route views cleanly.
+ * Lazily initializes Firebase App and Analytics during browser idle time so
+ * Firebase SDK bundles never block critical page hydration or rendering.
  */
 export function useFirebaseAnalytics(): void {
   const pathname = usePathname();
@@ -20,19 +19,24 @@ export function useFirebaseAnalytics(): void {
       if (!active) {
         return;
       }
-      getFirebaseApp();
-      void initFirebaseAnalytics().then((analytics) => {
-        if (!active || !analytics) {
-          return;
-        }
-        try {
+      void Promise.all([
+        import("firebase/analytics"),
+        import("@/utils/firebase"),
+      ])
+        .then(async ([{ logEvent }, { getFirebaseApp, initFirebaseAnalytics }]) => {
+          if (!active) {
+            return;
+          }
+          getFirebaseApp();
+          const analytics = await initFirebaseAnalytics();
+          if (!active || !analytics) {
+            return;
+          }
           logEvent(analytics, "page_view", {
             page_path: pathname,
           });
-        } catch {
-          // Ignore analytics telemetry failures cleanly.
-        }
-      });
+        })
+        .catch(() => undefined);
     };
 
     type IdleWindow = Window & {

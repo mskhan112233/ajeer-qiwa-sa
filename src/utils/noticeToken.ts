@@ -191,13 +191,57 @@ export function extractCompactPermitSeed(permitNumber: string): string {
   return permitNumber.replace(/^TQ/i, "").trim() || "6332223";
 }
 
+export interface EncodeAdminNoticeTokenOptions {
+  includeDetails?: boolean;
+}
+
+const COMPACT_DETAIL_FIELD_MAP = [
+  ["dt", "documentTitle"],
+  ["rt", "resultText"],
+  ["rs", "resultSubtext"],
+  ["c1", "copyLinePrimary"],
+  ["c2", "copyLineSecondary"],
+  ["ps", "permitSectionTitle"],
+  ["pn", "permitNumber"],
+  ["pt", "permitType"],
+  ["ws", "workerSectionTitle"],
+  ["wn", "workerName"],
+  ["wi", "workerId"],
+  ["nat", "nationality"],
+  ["pro", "profession"],
+  ["gen", "gender"],
+  ["dob", "birthDate"],
+  ["fs", "facilitySectionTitle"],
+  ["fn", "facilityNumber"],
+  ["fa", "facilityName"],
+] as const satisfies ReadonlyArray<readonly [string, keyof AdminNoticeFormData]>;
+
+function buildCompactTokenDetails(
+  data: AdminNoticeFormData
+): Record<string, string> {
+  const details: Record<string, string> = {};
+  for (const [shortKey, formKey] of COMPACT_DETAIL_FIELD_MAP) {
+    const value = data[formKey];
+    if (value !== DEFAULT_ADMIN_FORM_DATA[formKey]) {
+      details[shortKey] = value;
+    }
+  }
+  if (Object.keys(details).length === 0) {
+    details.pt = data.permitType;
+  }
+  return details;
+}
+
 /**
- * Encodes core verification claims into an ultra-compact ~120-char HS256 JWT token
- * while full permit details persist in Firebase Cloud Firestore & Google Drive.
+ * Encodes verification claims into a deterministic HS256-shaped JWT token.
+ * By default (`includeDetails !== false`), embeds compact non-default field
+ * overrides (`payload.d`) so new share links render 100% of fields at 0ms while
+ * still syncing with Cloud Firestore, Google Drive, and Turso DB.
  */
 export function encodeAdminNoticeToken(
   data: AdminNoticeFormData,
-  issuedAtSeconds = 1791794057
+  issuedAtSeconds = 1791794057,
+  options?: EncodeAdminNoticeTokenOptions
 ): string {
   const cleanId = extractCompactPermitSeed(data.permitNumber);
   const iat =
@@ -205,14 +249,19 @@ export function encodeAdminNoticeToken(
       ? Math.floor(issuedAtSeconds)
       : 1791794057;
   const compactIat = iat >= COMPACT_IAT_EPOCH ? iat - COMPACT_IAT_EPOCH : iat;
+  const includeDetails = options?.includeDetails ?? true;
 
-  const payload = {
+  const payload: Record<string, unknown> = {
     i: cleanId,
     t: compactIat,
     s: data.state === "valid" ? 1 : 0,
     a: toCompactDate(data.startDate),
     b: toCompactDate(data.endDate),
   };
+
+  if (includeDetails) {
+    payload.d = buildCompactTokenDetails(data);
+  }
 
   const encodedPayload = encodeUtf8Base64Url(JSON.stringify(payload));
   const signingInput = `${COMPACT_JWT_HEADER_BASE64}.${encodedPayload}`;

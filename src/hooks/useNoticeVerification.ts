@@ -7,22 +7,16 @@ import type {
   DecodedNoticeTokenPreview,
   VerificationNoticeContent,
 } from "@/types/verification";
-import { loadCachedDriveAccounts } from "@/utils/cloudCache";
-import { listActiveDriveSessionEntries } from "@/utils/firebase";
 import {
   buildFirestoreNoticeId,
-  fetchSingleNoticeByIdFromFirestore,
-  fetchSingleNoticeByTokenFromFirestore,
-} from "@/utils/firestoreNotices";
+  fetchSingleNoticeBatchFromFirestoreRest,
+  fetchSingleNoticeByTokenFromFirestoreRest,
+} from "@/utils/firestoreRest";
 import {
   fetchNoticeFromTursoViaAppsScript,
   fetchNoticeViaAppsScript,
   hasAppsScriptDriveBridge,
 } from "@/utils/appsScriptDriveSync";
-import {
-  ensureDriveProjectFolder,
-  findNoticeBackupByNoticeIdInDrive,
-} from "@/utils/googleDriveSync";
 import { parseNoticeToken } from "@/utils/noticeToken";
 import {
   buildVerificationContentFromForm,
@@ -116,6 +110,31 @@ export function useNoticeVerification(token?: string): {
     }
 
     void (async () => {
+      const restByIds =
+        await fetchSingleNoticeBatchFromFirestoreRest(candidateIds);
+      if (restByIds?.form) {
+        applyRemoteForm(
+          restByIds.form,
+          restByIds.updatedAt || restByIds.syncedAt || ""
+        );
+        return;
+      }
+
+      const restByToken =
+        await fetchSingleNoticeByTokenFromFirestoreRest(effectiveToken);
+      if (restByToken?.form) {
+        applyRemoteForm(
+          restByToken.form,
+          restByToken.updatedAt || restByToken.syncedAt || ""
+        );
+        return;
+      }
+
+      const {
+        fetchSingleNoticeByIdFromFirestore,
+        fetchSingleNoticeByTokenFromFirestore,
+      } = await import("@/utils/firestoreNotices");
+
       for (const candidateId of candidateIds) {
         const record = await fetchSingleNoticeByIdFromFirestore(candidateId);
         if (record?.form) {
@@ -171,8 +190,17 @@ export function useNoticeVerification(token?: string): {
       }
     }
 
-    const activeSessions = listActiveDriveSessionEntries();
-    if (activeSessions.length > 0) {
+    void (async () => {
+      const { listActiveDriveSessionEntries } = await import("@/utils/firebase");
+      const activeSessions = listActiveDriveSessionEntries();
+      if (activeSessions.length === 0) {
+        return;
+      }
+      const [{ loadCachedDriveAccounts }, { ensureDriveProjectFolder, findNoticeBackupByNoticeIdInDrive }] =
+        await Promise.all([
+          import("@/utils/cloudCache"),
+          import("@/utils/googleDriveSync"),
+        ]);
       const cachedAccounts = loadCachedDriveAccounts();
       for (const session of activeSessions) {
         void (async () => {
@@ -202,7 +230,7 @@ export function useNoticeVerification(token?: string): {
           }
         })().catch(() => undefined);
       }
-    }
+    })().catch(() => undefined);
 
     return () => {
       cancelled = true;
