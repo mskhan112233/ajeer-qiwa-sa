@@ -104,6 +104,7 @@ export interface SyncedNoticeRecord {
   syncedAt?: string;
   storageSource?: "both" | "firebase" | "drive" | "local";
   tursoSaved?: boolean;
+  d1Saved?: boolean;
   createdAt: string;
   updatedAt: string;
 }

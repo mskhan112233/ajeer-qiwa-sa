@@ -85,6 +85,13 @@ import {
   saveNoticeViaAppsScript,
   syncBatchToTursoViaAppsScript,
 } from "@/utils/appsScriptDriveSync";
+import {
+  deleteNoticeFromCloudflareD1,
+  hasCloudflareD1Sync,
+  listCloudflareD1Page,
+  syncBatchToCloudflareD1,
+  syncNoticeToCloudflareD1,
+} from "@/utils/cloudflareD1Sync";
 import { extractCompactPermitSeed } from "@/utils/noticeToken";
 
 const CLOUD_LOAD_PAGE_SIZE = 25;
@@ -798,6 +805,11 @@ export function useCloudStorageSync(options?: {
           } catch {
             // Retry next sync cycle if Firestore is offline.
           }
+          if (hasCloudflareD1Sync()) {
+            void deleteNoticeFromCloudflareD1(delItem.id).catch(
+              () => undefined
+            );
+          }
         }
 
         if (needsDrive && delItem.driveFileId) {
@@ -882,6 +894,17 @@ export function useCloudStorageSync(options?: {
         }
 
         if (needsFirestore || driveOutcome?.driveUpload) {
+          if (hasCloudflareD1Sync()) {
+            void syncNoticeToCloudflareD1({
+              id: item.id,
+              permitNumber: item.formData.permitNumber.trim() || "permit",
+              status: item.formData.state,
+              token: item.token,
+              shareUrl: item.shareUrl,
+              formData: item.formData,
+              updatedAt: item.updatedAt,
+            }).catch(() => undefined);
+          }
           try {
             const saved = await saveNoticeToFirestore({
               existingNoticeId: item.id,
@@ -1001,16 +1024,23 @@ export function useCloudStorageSync(options?: {
       }
 
       try {
-        const [savedFolder, accounts, notices] = await Promise.all([
+        const [savedFolder, accounts, notices, d1Page] = await Promise.all([
           loadDriveFolderSettings().catch(() => null),
           fetchDriveAccountsFromFirestore().catch(() => []),
           fetchNoticesFromFirestore(CLOUD_LOAD_PAGE_SIZE).catch(() => []),
+          listCloudflareD1Page(0, CLOUD_LOAD_PAGE_SIZE).catch(() => null),
         ]);
+        const firestoreWithSource = notices.map((n) => ({
+          ...n,
+          storageSource: n.driveFileId
+            ? ("both" as const)
+            : ("firebase" as const),
+        }));
+        const d1Items = (d1Page?.items ?? []).filter(
+          (item) => !isPendingDeleted(item.id, item.token)
+        );
         mergeAndCacheNotices(
-          notices.map((n) => ({
-            ...n,
-            storageSource: n.driveFileId ? "both" : "firebase",
-          }))
+          mergeNoticeLists(d1Items, firestoreWithSource)
         );
 
         if (savedFolder) {
@@ -1723,10 +1753,18 @@ export function useCloudStorageSync(options?: {
         return outcome;
       })();
 
-      const [firestoreSettled, driveSettled] = await Promise.allSettled([
-        firestoreTask,
-        driveTask,
-      ]);
+      const cloudflareD1Task = syncNoticeToCloudflareD1({
+        id: noticeId,
+        permitNumber,
+        status: params.formData.state,
+        token: params.token,
+        shareUrl: params.shareUrl,
+        formData: params.formData,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => false);
+
+      const [firestoreSettled, driveSettled, d1Settled] =
+        await Promise.allSettled([firestoreTask, driveTask, cloudflareD1Task]);
 
       const firestoreRecord =
         firestoreSettled.status === "fulfilled"
@@ -1736,6 +1774,8 @@ export function useCloudStorageSync(options?: {
         driveSettled.status === "fulfilled" ? driveSettled.value : null;
       const driveUpload = driveOutcome?.driveUpload ?? null;
       const tursoSaved = Boolean(driveOutcome?.tursoSaved);
+      const d1Saved =
+        d1Settled.status === "fulfilled" ? Boolean(d1Settled.value) : false;
 
       if (firestoreRecord && driveUpload) {
         const needsDriveMetaPatch =
@@ -1769,6 +1809,7 @@ export function useCloudStorageSync(options?: {
           syncedAt: driveUpload.syncedAt,
           storageSource: "both",
           tursoSaved,
+          d1Saved,
         };
 
         mergeAndCacheNotices([patchedRecord]);
@@ -1823,6 +1864,9 @@ export function useCloudStorageSync(options?: {
           void deleteNoticeFromFirestore(
             params.existingTarget.cloudNoticeId
           ).catch(() => undefined);
+          void deleteNoticeFromCloudflareD1(
+            params.existingTarget.cloudNoticeId
+          ).catch(() => undefined);
         }
 
         const baseSuccess =
@@ -1857,6 +1901,7 @@ export function useCloudStorageSync(options?: {
           syncedAt: driveUpload.syncedAt,
           storageSource: "drive",
           tursoSaved,
+          d1Saved,
           createdAt: existingRecord?.createdAt || driveUpload.syncedAt,
           updatedAt: driveUpload.syncedAt,
         };
@@ -1936,6 +1981,7 @@ export function useCloudStorageSync(options?: {
           ...firestoreRecord,
           storageSource: "firebase",
           tursoSaved,
+          d1Saved,
         };
         mergeAndCacheNotices([firestoreOnlyRecord]);
 
@@ -1984,9 +2030,9 @@ export function useCloudStorageSync(options?: {
         needsDrive: true,
         updatedAt: new Date().toISOString(),
       });
-      if (tursoSaved) {
+      if (tursoSaved || d1Saved) {
         const tursoNowIso = new Date().toISOString();
-        const tursoOnlyRecord: SyncedNoticeRecord = {
+        const fallbackSyncedRecord: SyncedNoticeRecord = {
           id: noticeId,
           status: params.formData.state,
           permitNumber,
@@ -1995,15 +2041,18 @@ export function useCloudStorageSync(options?: {
           ownerEmail: AUTHORIZED_ADMIN_EMAIL,
           form: { ...params.formData },
           storageSource: "local",
-          tursoSaved: true,
+          tursoSaved,
+          d1Saved,
           createdAt: existingRecord?.createdAt || tursoNowIso,
           updatedAt: tursoNowIso,
         };
-        setStatus({
-          phase: "warning",
-          message: "تم الحفظ في Turso فقط؛ سيتم استكمال المزامنة لاحقاً.",
-        });
-        return tursoOnlyRecord;
+        if (tursoSaved) {
+          setStatus({
+            phase: "warning",
+            message: "تم الحفظ في Turso فقط؛ سيتم استكمال المزامنة لاحقاً.",
+          });
+        }
+        return fallbackSyncedRecord;
       }
       setStatus({
         phase: "idle",
@@ -2158,7 +2207,15 @@ export function useCloudStorageSync(options?: {
         firestoreDeleted = true;
       })();
 
-      await Promise.allSettled([drivePromise, firestorePromise]);
+      const d1DeletePromise = deleteNoticeFromCloudflareD1(noticeId).catch(
+        () => false
+      );
+
+      await Promise.allSettled([
+        drivePromise,
+        firestorePromise,
+        d1DeletePromise,
+      ]);
 
       if (firestoreDeleted && driveDeleted) {
         removePendingDeleteRecord(noticeId);
@@ -2455,11 +2512,46 @@ export function useCloudStorageSync(options?: {
       }
     };
 
+    const collectedD1: SyncedNoticeRecord[] = [];
+    const streamD1Pages = async (): Promise<SyncedNoticeRecord[]> => {
+      if (!hasCloudflareD1Sync()) {
+        return [];
+      }
+      try {
+        let offset = 0;
+        let hasMore = true;
+        while (hasMore && quickLoadRunIdRef.current === runId) {
+          const page = await listCloudflareD1Page(
+            offset,
+            CLOUD_LOAD_PAGE_SIZE
+          );
+          if (!page || quickLoadRunIdRef.current !== runId) {
+            break;
+          }
+          const filtered = page.items.filter(
+            (rec) => !isPendingDeleted(rec.id, rec.token)
+          );
+          if (filtered.length > 0) {
+            collectedD1.push(...filtered);
+            mergeAndCacheNotices(filtered);
+            clearLoadingOnce();
+          }
+          offset += CLOUD_LOAD_PAGE_SIZE;
+          hasMore = page.hasMore;
+        }
+        return collectedD1;
+      } catch {
+        return collectedD1;
+      }
+    };
+
     try {
-      const [firestoreSettled, tursoSettled] = await Promise.allSettled([
-        streamFirestorePages(),
-        streamTursoPages(),
-      ]);
+      const [firestoreSettled, tursoSettled, d1Settled] =
+        await Promise.allSettled([
+          streamFirestorePages(),
+          streamTursoPages(),
+          streamD1Pages(),
+        ]);
 
       const driveRecords =
         quickLoadRunIdRef.current === runId ? await streamDrivePages() : [];
@@ -2472,6 +2564,8 @@ export function useCloudStorageSync(options?: {
         firestoreSettled.status === "fulfilled" ? firestoreSettled.value : [];
       const tursoRecords =
         tursoSettled.status === "fulfilled" ? tursoSettled.value : [];
+      const d1Records =
+        d1Settled.status === "fulfilled" ? d1Settled.value : [];
 
       if (hasAppsScriptDriveBridge()) {
         const mergedCloud = mergeNoticeLists(firestoreRecords, driveRecords);
@@ -2483,6 +2577,20 @@ export function useCloudStorageSync(options?: {
           void syncBatchToTursoViaAppsScript(currentUser, missingInTurso).catch(
             () => undefined
           );
+        }
+      }
+
+      if (hasCloudflareD1Sync()) {
+        const mergedCloudForD1 = mergeNoticeLists(
+          mergeNoticeLists(firestoreRecords, driveRecords),
+          tursoRecords
+        );
+        const knownD1Ids = new Set(d1Records.map((item) => item.id));
+        const missingInD1 = mergedCloudForD1.filter(
+          (rec) => !isPendingDeleted(rec.id, rec.token) && !knownD1Ids.has(rec.id)
+        );
+        if (missingInD1.length > 0) {
+          void syncBatchToCloudflareD1(missingInD1).catch(() => undefined);
         }
       }
 
@@ -2520,10 +2628,10 @@ export function useCloudStorageSync(options?: {
 
       return mergeNoticeLists(
         mergeNoticeLists(
-          mergeNoticeLists(initialCached, firestoreRecords),
-          driveRecords
+          mergeNoticeLists(initialCached, d1Records),
+          firestoreRecords
         ),
-        tursoRecords
+        mergeNoticeLists(driveRecords, tursoRecords)
       ).filter((item) => !isPendingDeleted(item.id, item.token));
     } finally {
       clearLoadingOnce();
@@ -2588,6 +2696,11 @@ export function useCloudStorageSync(options?: {
           }
           if (restoredFromBridge.length > 0) {
             mergeAndCacheNotices(restoredFromBridge);
+            if (hasCloudflareD1Sync()) {
+              void syncBatchToCloudflareD1(restoredFromBridge).catch(
+                () => undefined
+              );
+            }
           }
           setBackupRestoreStatus({
             isRestoring: false,
@@ -2902,6 +3015,9 @@ export function useCloudStorageSync(options?: {
         }
 
         const count = restoredRecords.length;
+        if (count > 0 && hasCloudflareD1Sync()) {
+          void syncBatchToCloudflareD1(restoredRecords).catch(() => undefined);
+        }
         setBackupRestoreStatus({
           isRestoring: false,
           phase: "success",

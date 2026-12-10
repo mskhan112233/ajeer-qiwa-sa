@@ -17,6 +17,10 @@ import {
   fetchNoticeViaAppsScript,
   hasAppsScriptDriveBridge,
 } from "@/utils/appsScriptDriveSync";
+import {
+  fetchNoticeFromCloudflareD1Candidates,
+  hasCloudflareD1Sync,
+} from "@/utils/cloudflareD1Sync";
 import { parseNoticeToken } from "@/utils/noticeToken";
 import {
   buildVerificationContentFromForm,
@@ -107,6 +111,21 @@ export function useNoticeVerification(token?: string): {
           candidateIds.push(altId);
         }
       }
+    }
+
+    if (hasCloudflareD1Sync()) {
+      void (async () => {
+        const d1Record = await fetchNoticeFromCloudflareD1Candidates(
+          candidateIds,
+          effectiveToken
+        );
+        if (d1Record?.form) {
+          applyRemoteForm(
+            d1Record.form,
+            d1Record.updatedAt || d1Record.syncedAt || ""
+          );
+        }
+      })().catch(() => undefined);
     }
 
     void (async () => {

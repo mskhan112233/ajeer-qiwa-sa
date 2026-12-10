@@ -57,6 +57,11 @@ import {
   noticeTokenToFormData,
   parseNoticeToken,
 } from "@/utils/noticeToken";
+import {
+  fetchNoticeFromCloudflareD1Candidates,
+  hasCloudflareD1Sync,
+  syncNoticeToCloudflareD1,
+} from "@/utils/cloudflareD1Sync";
 import { buildVerificationContentFromForm } from "@/utils/verificationBuilder";
 
 const EMPTY_RECENT_LINKS: AdminRecentLinkItem[] = [];
@@ -296,26 +301,72 @@ export function useAdminNoticeBuilder(initialToken?: string) {
       }
     }
 
+    let latestEditTimestamp = "";
+    const applyLoadedEdit = (params: {
+      noticeId: string;
+      form: AdminNoticeFormData | null | undefined;
+      updatedAt?: string;
+      driveFileId?: string;
+      driveFolderId?: string;
+      driveAccountEmail?: string;
+    }): boolean => {
+      const loadedForm = params.form;
+      if (!loadedForm || cancelled || userEditedRef.current) {
+        return false;
+      }
+      const ts = params.updatedAt || "";
+      const isNewerOrFirst =
+        !latestEditTimestamp || !ts || ts >= latestEditTimestamp;
+
+      if (isNewerOrFirst) {
+        if (ts > latestEditTimestamp) {
+          latestEditTimestamp = ts;
+        }
+        setFormData(loadedForm);
+      }
+
+      setEditingTarget((prev) => ({
+        cloudNoticeId: prev?.cloudNoticeId || params.noticeId,
+        driveFileId: params.driveFileId || prev?.driveFileId,
+        driveFolderId: params.driveFolderId || prev?.driveFolderId,
+        driveAccountEmail: params.driveAccountEmail || prev?.driveAccountEmail,
+        localItemId: prev?.localItemId,
+        originalToken: initialToken,
+        formData: isNewerOrFirst ? loadedForm : (prev?.formData ?? loadedForm),
+      }));
+      return true;
+    };
+
+    if (hasCloudflareD1Sync()) {
+      void (async () => {
+        const d1Record = await fetchNoticeFromCloudflareD1Candidates(
+          candidateIds,
+          initialToken
+        );
+        if (d1Record?.form) {
+          applyLoadedEdit({
+            noticeId: d1Record.id || targetNoticeId,
+            form: d1Record.form,
+            updatedAt: d1Record.updatedAt || d1Record.syncedAt,
+          });
+        }
+      })().catch(() => undefined);
+    }
+
     void (async () => {
       const applyEditRecord = (
         record: Awaited<ReturnType<typeof fetchSingleNoticeByIdFromFirestore>>
-      ) => {
-        if (!record?.form || cancelled || userEditedRef.current) {
-          return false;
-        }
-        setFormData(record.form);
-        setEditingTarget((prev) =>
-          prev ?? {
-            cloudNoticeId: record.id,
-            driveFileId: record.driveFileId,
-            driveFolderId: record.driveFolderId,
-            driveAccountEmail: record.driveAccountEmail,
-            originalToken: initialToken,
-            formData: record.form,
-          }
-        );
-        return true;
-      };
+      ) =>
+        record
+          ? applyLoadedEdit({
+              noticeId: record.id,
+              form: record.form,
+              updatedAt: record.updatedAt || record.syncedAt,
+              driveFileId: record.driveFileId,
+              driveFolderId: record.driveFolderId,
+              driveAccountEmail: record.driveAccountEmail,
+            })
+          : false;
 
       const restByIds =
         await fetchSingleNoticeBatchFromFirestoreRest(candidateIds);
@@ -572,12 +623,24 @@ export function useAdminNoticeBuilder(initialToken?: string) {
         noticeData: { ...formData },
       });
 
+      if (!syncedRecord?.d1Saved && hasCloudflareD1Sync()) {
+        void syncNoticeToCloudflareD1({
+          id: noticeId,
+          permitNumber,
+          status: formData.state,
+          token,
+          shareUrl: syncedRecord?.shareUrl || fullShareUrl,
+          formData,
+          updatedAt: nowIso,
+        }).catch(() => undefined);
+      }
+
       if (!editingTarget) {
         hasSavedNewDraftRef.current = true;
       }
       setGeneratedNotice(true);
     },
-    [editingTarget, formData, recentLinks, relativePath, token]
+    [editingTarget, formData, fullShareUrl, recentLinks, relativePath, token]
   );
 
   const copyShareUrl = useCallback(

@@ -1,0 +1,8 @@
+name = "ajeer-d1-sync"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ajeer-notices-db"
+database_id = "c2ffb068-343e-4383-98fe-4944715ecc36"

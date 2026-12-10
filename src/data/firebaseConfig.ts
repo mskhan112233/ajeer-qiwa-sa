@@ -38,3 +38,7 @@ export const SECONDARY_SHARE_ORIGIN = "https://ajeer-qiwa-sa-c9w.pages.dev";
 export const APPS_SCRIPT_DRIVE_BRIDGE_URL =
   process.env.NEXT_PUBLIC_APPS_SCRIPT_DRIVE_URL ??
   "https://script.google.com/macros/s/AKfycbxBdnvbzpocQeTNk-dDSIKB8RBjx8V5edwO08qn7uk_SZL_bk1q9GyUZuaiGV0o4gTi/exec";
+
+export const CLOUDFLARE_D1_WORKER_URL =
+  process.env.NEXT_PUBLIC_CLOUDFLARE_D1_URL ??
+  "https://ajeer-d1-sync.saudisaquib9102.workers.dev";
